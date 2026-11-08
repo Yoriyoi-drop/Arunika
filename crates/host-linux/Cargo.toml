@@ -11,7 +11,12 @@ libc = "0.2"
 minifb = "0.25"
 serde = { version = "1", features = ["derive"] }
 thiserror = "1"
+wgpu = "30"
+cudarc = { version = "0.19", optional = true }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[features]
+cuda = ["dep:cudarc"]
 
 [dev-dependencies]
 arunika-test-fixtures = { path = "../test-fixtures" }

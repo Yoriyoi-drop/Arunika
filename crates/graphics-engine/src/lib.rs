@@ -8,6 +8,15 @@
 //!
 //! Semua operasi gambar merekam ke `Bitmap` di memori, mirip jendela
 //! offscreen fase 1.
+//!
+//! Backend presentasi (wgpu/CUDA/CPU) didefinisikan di `renderer` dan
+//! diimplementasikan per platform di `host-linux`.
+
+mod renderer;
+pub use renderer::{
+    Backend, CpuRenderer, GpuVendor, Renderer, RendererError, RendererSelection,
+    deteksi_gpu_vendor, urutan_prioritas,
+};
 
 use serde::Serialize;
 use thiserror::Error;

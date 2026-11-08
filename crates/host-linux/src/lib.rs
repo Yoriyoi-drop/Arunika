@@ -1,9 +1,14 @@
+#![recursion_limit = "256"]
+
 use arunika_sandbox_manager::{
     AssetSource, ConfinedFileSystem, ConfinedRoot, MAX_APP_FILE_BYTES, MAX_ASSET_BYTES,
     SandboxError, asset_children, validate_asset_name,
 };
 use serde::Serialize;
 use thiserror::Error;
+
+mod renderer;
+pub use renderer::{CudaRenderer, RendererBackend, WgpuRenderer, pilih_backend};
 
 #[derive(Debug, Error)]
 pub enum HostLinuxError {
