@@ -613,3 +613,82 @@ fn loop_utama_idle_menghentikan_eksekusi() {
         "galat tak terduga: {error:?}"
     );
 }
+
+#[derive(Debug)]
+struct ResolverPanic;
+
+impl NativeResolver for ResolverPanic {
+    fn invoke_static(
+        &self,
+        _class_descriptor: &str,
+        _method_name: &str,
+        _args: &[Value],
+    ) -> Option<Result<Value, String>> {
+        panic!("sengaja mematikan untuk menguji isolasi crash");
+    }
+}
+
+fn dex_memanggil_native_panik() -> Vec<u8> {
+    let build = |method_index: u16| {
+        let rusak = ClassSpec::new("LContoh;", None).with_method(MethodSpec::new(
+            "rusak",
+            ACC_PUBLIC | ACC_STATIC,
+            &[],
+            "V",
+        ));
+        let pemanggil = static_method(
+            "panggilRusak",
+            &[],
+            "V",
+            1,
+            0,
+            [insn::invoke_static(method_index, &[]), insn::return_void()].concat(),
+        );
+        build_dex_with_symbols(&[
+            rusak,
+            ClassSpec::new("LContoh;", None).with_method(pemanggil),
+        ])
+    };
+    let probe = build(0);
+    let index = probe.method_index("LContoh;", "rusak");
+    build(index).bytes
+}
+
+#[test]
+fn panik_resolver_ditangkap_dan_bukan_crash_host() {
+    // Isolasi crash: panik dalam resolver native harus dikonversi menjadi
+    // DexError::Panic, bukan menjatuhkan proses host (catch_unwind).
+    let bytes = dex_memanggil_native_panik();
+    let mut engine = engine(&bytes);
+    engine.set_native_resolver(Box::new(ResolverPanic));
+
+    let error = engine
+        .execute_method("LContoh;", "panggilRusak")
+        .expect_err("panik resolver harus menjadi DexError::Panic");
+    assert!(
+        matches!(error, DexError::Panic { .. }),
+        "galat tak terduga: {error:?}"
+    );
+}
+
+#[test]
+fn outcome_berisi_profiling_waktu_dan_heap() {
+    let bytes = dex_memanggil_math_abs();
+    let mut engine = engine(&bytes);
+    engine.set_native_resolver(Box::new(ResolverAbs));
+
+    let outcome = engine
+        .execute_method("LContoh;", "panggil")
+        .expect("eksekusi harus berhasil");
+    assert_eq!(outcome.return_value, Some(Value::Int(12)));
+    // Profiling: waktu dan jumlah objek heap tercatat.
+    assert!(
+        outcome.elapsed_nanos > 0,
+        "elapsed_nanos harus tercatat: {:?}",
+        outcome
+    );
+    assert!(outcome.steps > 0, "steps harus tercatat");
+    // heap_objects selesai sebagai 0 bila tidak ada objek dialokasi (hanya int),
+    // tetapi field selesai tercatat (bukan diabaikan).
+    let _ = outcome.heap_objects;
+}

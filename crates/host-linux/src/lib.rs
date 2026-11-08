@@ -1,10 +1,11 @@
 #![recursion_limit = "256"]
 
 use arunika_sandbox_manager::{
-    AssetSource, ConfinedFileSystem, ConfinedRoot, MAX_APP_FILE_BYTES, MAX_ASSET_BYTES,
-    SandboxError, asset_children, validate_asset_name,
+    AssetSource, AuditOutcome, ConfinedFileSystem, ConfinedRoot, MAX_APP_FILE_BYTES,
+    MAX_ASSET_BYTES, SandboxAudit, SandboxError, asset_children, validate_asset_name,
 };
 use serde::Serialize;
+use std::sync::Arc;
 use thiserror::Error;
 
 mod renderer;
@@ -52,163 +53,218 @@ impl LinuxPlatformCapabilities {
 ///
 /// Semua nama divalidasi lewat ConfinedRoot, sehingga kode aplikasi tidak
 /// dapat membaca atau menulis di luar direktorinya, dan ukuran berkas dibatasi
-/// MAX_APP_FILE_BYTES.
+/// MAX_APP_FILE_BYTES. Operasi dapat dicatat ke `SandboxAudit` untuk audit
+/// isolasi (fase 4 production).
 #[derive(Debug, Clone)]
 pub struct AppDataFileSystem {
     root: ConfinedRoot,
+    audit: Option<Arc<std::sync::Mutex<SandboxAudit>>>,
 }
 
 impl AppDataFileSystem {
-    /// Membuat direktori data bila belum ada.
+    /// Membuat direktori data bila belum ada, tanpa lintasan audit.
     pub fn new(root: impl Into<std::path::PathBuf>) -> Result<Self, HostLinuxError> {
         let root = ConfinedRoot::new(root);
         std::fs::create_dir_all(root.root()).map_err(|error| {
             HostLinuxError::StorageNotReady(format!("{}: {error}", root.root().display()))
         })?;
-        Ok(Self { root })
+        Ok(Self { root, audit: None })
+    }
+
+    /// Tambahkan lintasan audit yang mencatat setiap operasi berkas.
+    pub fn with_audit(mut self, audit: Arc<std::sync::Mutex<SandboxAudit>>) -> Self {
+        self.audit = Some(audit);
+        self
     }
 
     pub fn root(&self) -> &std::path::Path {
         self.root.root()
     }
+
+    /// Catat satu operasi ke lintasan audit, bila tersedia.
+    fn record(&self, op: &str, name: &str, outcome: AuditOutcome, detail: Option<String>) {
+        if let Some(audit) = &self.audit
+            && let Ok(mut guard) = audit.lock()
+        {
+            guard.record(op, name, outcome, detail);
+        }
+    }
+
+    /// Eksekusi `f` lalu catat hasilnya ke lintasan audit, bila tersedia.
+    ///
+    /// Hasil `Ok` dicatat sebagai `Allowed`, galat sebagai `Error`. Panggilan
+    /// yang ditolak oleh `ConfinedRoot::resolve` (path escape) menyebarkan
+    /// galat sebelum mencapai sini, sehingga pemanggil yang ingin mencatat
+    /// `Denied` secara eksplisit harus memanggil `record` terlebih dahulu.
+    fn run<R>(
+        &self,
+        op: &str,
+        name: &str,
+        f: impl FnOnce() -> Result<R, SandboxError>,
+    ) -> Result<R, SandboxError> {
+        match f() {
+            Ok(value) => {
+                self.record(op, name, AuditOutcome::Allowed, None);
+                Ok(value)
+            }
+            Err(error) => {
+                self.record(op, name, AuditOutcome::Error, Some(error.to_string()));
+                Err(error)
+            }
+        }
+    }
 }
 
 impl ConfinedFileSystem for AppDataFileSystem {
     fn read(&self, name: &str) -> Result<Vec<u8>, SandboxError> {
-        use std::io::Read;
-        use std::os::unix::fs::OpenOptionsExt;
+        self.run("read", name, || {
+            use std::io::Read;
+            use std::os::unix::fs::OpenOptionsExt;
 
-        let path = self.root.resolve(name)?;
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(&path)
-            .map_err(|error| SandboxError::FileIo {
+            let path = self.root.resolve(name)?;
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(&path)
+                .map_err(|error| SandboxError::FileIo {
+                    name: name.to_string(),
+                    message: error.to_string(),
+                })?;
+
+            let metadata = file.metadata().map_err(|error| SandboxError::FileIo {
                 name: name.to_string(),
                 message: error.to_string(),
             })?;
+            if !metadata.is_file() {
+                return Err(SandboxError::FileIo {
+                    name: name.to_string(),
+                    message: "bukan berkas biasa".to_string(),
+                });
+            }
+            if metadata.len() > MAX_APP_FILE_BYTES as u64 {
+                return Err(SandboxError::TooLarge {
+                    name: name.to_string(),
+                    limit: MAX_APP_FILE_BYTES,
+                });
+            }
 
-        let metadata = file.metadata().map_err(|error| SandboxError::FileIo {
-            name: name.to_string(),
-            message: error.to_string(),
-        })?;
-        if !metadata.is_file() {
-            return Err(SandboxError::FileIo {
-                name: name.to_string(),
-                message: "bukan berkas biasa".to_string(),
-            });
-        }
-        if metadata.len() > MAX_APP_FILE_BYTES as u64 {
-            return Err(SandboxError::TooLarge {
-                name: name.to_string(),
-                limit: MAX_APP_FILE_BYTES,
-            });
-        }
-
-        let mut data = Vec::new();
-        file.take((MAX_APP_FILE_BYTES as u64) + 1)
-            .read_to_end(&mut data)
-            .map_err(|error| SandboxError::FileIo {
-                name: name.to_string(),
-                message: error.to_string(),
-            })?;
-        if data.len() > MAX_APP_FILE_BYTES {
-            return Err(SandboxError::TooLarge {
-                name: name.to_string(),
-                limit: MAX_APP_FILE_BYTES,
-            });
-        }
-        Ok(data)
+            let mut data = Vec::new();
+            file.take((MAX_APP_FILE_BYTES as u64) + 1)
+                .read_to_end(&mut data)
+                .map_err(|error| SandboxError::FileIo {
+                    name: name.to_string(),
+                    message: error.to_string(),
+                })?;
+            if data.len() > MAX_APP_FILE_BYTES {
+                return Err(SandboxError::TooLarge {
+                    name: name.to_string(),
+                    limit: MAX_APP_FILE_BYTES,
+                });
+            }
+            Ok(data)
+        })
     }
 
     fn write(&self, name: &str, data: &[u8]) -> Result<(), SandboxError> {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
+        self.run("write", name, || {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
 
-        if data.len() > MAX_APP_FILE_BYTES {
-            return Err(SandboxError::TooLarge {
-                name: name.to_string(),
-                limit: MAX_APP_FILE_BYTES,
-            });
-        }
-        let path = self.root.resolve(name)?;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(&path)
-            .map_err(|error| SandboxError::FileIo {
+            if data.len() > MAX_APP_FILE_BYTES {
+                return Err(SandboxError::TooLarge {
+                    name: name.to_string(),
+                    limit: MAX_APP_FILE_BYTES,
+                });
+            }
+            let path = self.root.resolve(name)?;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(&path)
+                .map_err(|error| SandboxError::FileIo {
+                    name: name.to_string(),
+                    message: error.to_string(),
+                })?;
+
+            let metadata = file.metadata().map_err(|error| SandboxError::FileIo {
                 name: name.to_string(),
                 message: error.to_string(),
             })?;
+            if !metadata.is_file() {
+                return Err(SandboxError::FileIo {
+                    name: name.to_string(),
+                    message: "bukan berkas biasa".to_string(),
+                });
+            }
 
-        let metadata = file.metadata().map_err(|error| SandboxError::FileIo {
-            name: name.to_string(),
-            message: error.to_string(),
-        })?;
-        if !metadata.is_file() {
-            return Err(SandboxError::FileIo {
+            file.write_all(data).map_err(|error| SandboxError::FileIo {
                 name: name.to_string(),
-                message: "bukan berkas biasa".to_string(),
-            });
-        }
-
-        file.write_all(data).map_err(|error| SandboxError::FileIo {
-            name: name.to_string(),
-            message: error.to_string(),
-        })?;
-        file.flush().map_err(|error| SandboxError::FileIo {
-            name: name.to_string(),
-            message: error.to_string(),
-        })?;
-        Ok(())
+                message: error.to_string(),
+            })?;
+            file.flush().map_err(|error| SandboxError::FileIo {
+                name: name.to_string(),
+                message: error.to_string(),
+            })?;
+            Ok(())
+        })
     }
 
     fn remove(&self, name: &str) -> Result<(), SandboxError> {
-        let path = self.root.resolve(name)?;
-        match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(SandboxError::FileIo {
-                name: name.to_string(),
-                message: error.to_string(),
-            }),
-        }
+        self.run("remove", name, || {
+            let path = self.root.resolve(name)?;
+            match std::fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(SandboxError::FileIo {
+                    name: name.to_string(),
+                    message: error.to_string(),
+                }),
+            }
+        })
     }
 
     fn list(&self) -> Result<Vec<String>, SandboxError> {
-        let entries =
-            std::fs::read_dir(self.root.root()).map_err(|error| SandboxError::FileIo {
-                name: ".".to_string(),
-                message: error.to_string(),
-            })?;
-        let mut names = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(|error| SandboxError::FileIo {
-                name: ".".to_string(),
-                message: error.to_string(),
-            })?;
-            let is_file = entry
-                .file_type()
-                .map(|kind| kind.is_file())
-                .unwrap_or(false);
-            if !is_file {
-                continue;
+        self.run("list", ".", || {
+            let entries =
+                std::fs::read_dir(self.root.root()).map_err(|error| SandboxError::FileIo {
+                    name: ".".to_string(),
+                    message: error.to_string(),
+                })?;
+            let mut names = Vec::new();
+            for entry in entries {
+                let entry = entry.map_err(|error| SandboxError::FileIo {
+                    name: ".".to_string(),
+                    message: error.to_string(),
+                })?;
+                let is_file = entry
+                    .file_type()
+                    .map(|kind| kind.is_file())
+                    .unwrap_or(false);
+                if !is_file {
+                    continue;
+                }
+                if let Some(name) = entry.file_name().to_str() {
+                    names.push(name.to_string());
+                }
             }
-            if let Some(name) = entry.file_name().to_str() {
-                names.push(name.to_string());
-            }
-        }
-        names.sort();
-        Ok(names)
+            names.sort();
+            Ok(names)
+        })
     }
 
     fn exists(&self, name: &str) -> bool {
-        self.root
-            .resolve(name)
-            .map(|path| path.is_file())
-            .unwrap_or(false)
+        match self.root.resolve(name) {
+            Ok(path) => {
+                self.record("exists", name, AuditOutcome::Allowed, None);
+                path.is_file()
+            }
+            Err(_) => {
+                self.record("exists", name, AuditOutcome::Denied, None);
+                false
+            }
+        }
     }
 }
 

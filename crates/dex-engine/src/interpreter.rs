@@ -14,6 +14,7 @@
 //! Instruksi di luar cakupan dilaporkan sebagai error eksplisit.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use crate::value::{Heap, Object, Value};
 use crate::{ClassState, CodeItem, DexEngine, DexError, DexFile, ExecutionOutcome, NativeResolver};
@@ -248,22 +249,31 @@ impl DexEngine {
             .clone();
 
         let mut steps = 0u64;
-        let exit = annotate_limit(
-            run_frame(
-                &self.dex,
-                &mut self.heap,
-                &mut self.statics,
-                &mut self.classes,
-                &mut self.class_state,
-                self.native.as_deref(),
-                &code,
-                args,
-                0,
-                &mut steps,
-            ),
-            class_descriptor,
-            method_name,
-        )?;
+        let mulai = Instant::now();
+        let exit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            annotate_limit(
+                run_frame(
+                    &self.dex,
+                    &mut self.heap,
+                    &mut self.statics,
+                    &mut self.classes,
+                    &mut self.class_state,
+                    self.native.as_deref(),
+                    &code,
+                    args,
+                    0,
+                    &mut steps,
+                ),
+                class_descriptor,
+                method_name,
+            )
+        }))
+        .map_err(|_| DexError::Panic {
+            message: format!("panik saat menjalankan {class_descriptor}#{method_name}"),
+        })?;
+
+        let exit = exit?;
+        let elapsed = mulai.elapsed().as_nanos() as u64;
 
         let return_value = match exit {
             FrameExit::Return(value) => value,
@@ -285,6 +295,8 @@ impl DexEngine {
             next_instruction_pointer: code.instructions_size,
             return_value,
             steps,
+            elapsed_nanos: elapsed,
+            heap_objects: self.heap.len(),
         })
     }
 

@@ -1,4 +1,5 @@
 use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use thiserror::Error;
@@ -169,6 +170,97 @@ impl PermissionPolicy {
     }
 }
 
+/// Hasil satu operasi sandboxes dalam lintasan audit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AuditOutcome {
+    /// Operasi diizinkan dan berhasil.
+    Allowed,
+    /// Operasi ditolak oleh kebijakan isolasi.
+    Denied,
+    /// Operasi gagal karena kesalahan I/O atau infrastruktur.
+    Error,
+}
+
+/// Satu entri lintasan audit operasi berkas sandbox.
+#[derive(Debug, Clone, Serialize)]
+pub struct AuditEntry {
+    /// Jenis operasi, mis. `read`, `write`, `remove`, `list`, atau `exists`.
+    pub op: String,
+    /// Nama berkas yang diakses (relatif terhadap direktori aplikasi).
+    pub name: String,
+    /// Hasil operasi.
+    pub outcome: AuditOutcome,
+    /// Detail tambahan, mis. pesan galat atau ukuran berkas.
+    pub detail: Option<String>,
+    /// Waktu entri dibuat dalam detik sejak UNIX epoch.
+    pub timestamp_secs: u64,
+}
+
+/// Lintasan audit semua operasi berkas yang melalui sandbox.
+///
+/// Entri dicatat agar kegagalan dan upaya pelanggaran isolasi dapat
+/// ditinjau kembali tanpa mengubah perilaku runtime. Batas jumlah entri
+/// ditanggung pemanggil (mis. host-linux dapat membatasi ukuran).
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct SandboxAudit {
+    entries: Vec<AuditEntry>,
+}
+
+impl SandboxAudit {
+    /// Buat lintasan audit kosong.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Catat satu operasi ke lintasan audit.
+    pub fn record(
+        &mut self,
+        op: impl Into<String>,
+        name: impl Into<String>,
+        outcome: AuditOutcome,
+        detail: Option<String>,
+    ) {
+        self.entries.push(AuditEntry {
+            op: op.into(),
+            name: name.into(),
+            outcome,
+            detail,
+            timestamp_secs: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+        });
+    }
+
+    /// Semua entri audit, dari yang terlama ke terbaru.
+    pub fn entries(&self) -> &[AuditEntry] {
+        &self.entries
+    }
+
+    /// Jumlah entri dengan hasil ditolak.
+    pub fn denied_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| e.outcome == AuditOutcome::Denied)
+            .count()
+    }
+
+    /// Hapus semua entri audit.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Jumlah entri yang tersimpan.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 /// Batas panjang nama aset relatif di dalam APK.
 pub const MAX_ASSET_NAME: usize = 1024;
 
@@ -317,8 +409,8 @@ impl AssetSource for MemoryAssetSource {
 #[cfg(test)]
 mod tests {
     use super::{
-        AssetSource, ConfinedRoot, MAX_APP_FILE_NAME, MemoryAssetSource, PermissionPolicy,
-        SandboxPolicy, validate_asset_name, validate_file_name,
+        AssetSource, AuditOutcome, ConfinedRoot, MAX_APP_FILE_NAME, MemoryAssetSource,
+        PermissionPolicy, SandboxAudit, SandboxPolicy, validate_asset_name, validate_file_name,
     };
 
     #[test]
@@ -458,5 +550,53 @@ mod tests {
             policy.granted(),
             vec!["android.permission.INTERNET".to_string()]
         );
+    }
+
+    #[test]
+    fn sandbox_alert_catat_operasi_dan_hasil() {
+        let mut audit = SandboxAudit::new();
+        assert!(audit.is_empty());
+        assert_eq!(audit.len(), 0);
+
+        audit.record(
+            "read",
+            "config.json",
+            AuditOutcome::Allowed,
+            Some("256 byte".to_string()),
+        );
+        audit.record("write", "cache.dat", AuditOutcome::Allowed, None);
+        audit.record("remove", "../luar.bin", AuditOutcome::Denied, None);
+        audit.record(
+            "read",
+            "tidak-ada.bin",
+            AuditOutcome::Error,
+            Some("tidak ditemukan".to_string()),
+        );
+
+        assert_eq!(audit.len(), 4);
+        assert_eq!(audit.denied_count(), 1);
+
+        let entries = audit.entries();
+        assert_eq!(entries[0].op, "read");
+        assert_eq!(entries[0].name, "config.json");
+        assert_eq!(entries[0].outcome, AuditOutcome::Allowed);
+        assert_eq!(entries[0].detail.as_deref(), Some("256 byte"));
+
+        assert_eq!(entries[2].op, "remove");
+        assert_eq!(entries[2].outcome, AuditOutcome::Denied);
+
+        audit.clear();
+        assert!(audit.is_empty());
+        assert_eq!(audit.len(), 0);
+        assert_eq!(audit.denied_count(), 0);
+    }
+
+    #[test]
+    fn sandbox_alert_serialisasi_json() {
+        let mut audit = SandboxAudit::new();
+        audit.record("write", "rahasia.bin", AuditOutcome::Denied, None);
+        let json = serde_json::to_string(&audit).unwrap();
+        assert!(json.contains("denied"));
+        assert!(json.contains("rahasia.bin"));
     }
 }

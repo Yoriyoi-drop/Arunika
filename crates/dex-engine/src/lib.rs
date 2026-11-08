@@ -242,6 +242,12 @@ pub enum DexError {
     InvalidArrayPayload {
         pc: u32,
     },
+    /// Panik Rust dalam interpreter atau resolver native yang ditangkap agar
+    /// aplikasi tidak menjatuhkan proses host. Dikonversi menjadi galat yang
+    /// dapat ditangkap pemanggil (`DexError::Panic`) sebagai isolasi crash.
+    Panic {
+        message: String,
+    },
 }
 
 impl std::fmt::Display for DexError {
@@ -353,6 +359,9 @@ impl std::fmt::Display for DexError {
             }
             DexError::InvalidArrayPayload { pc } => {
                 write!(f, "payload fill-array-data tidak valid pada pc {pc}")
+            }
+            DexError::Panic { message } => {
+                write!(f, "panik dalam interpreter/resolver: {message}")
             }
         }
     }
@@ -1356,6 +1365,10 @@ pub struct ExecutionOutcome {
     pub return_value: Option<Value>,
     /// Jumlah instruksi yang dieksekusi, termasuk pemanggilan bersarang.
     pub steps: u64,
+    /// Waktu eksekusi dalam nanodetik (profiling).
+    pub elapsed_nanos: u64,
+    /// Jumlah objek heap setelah eksekusi selesai (perkiraan pemakaian memori).
+    pub heap_objects: usize,
 }
 
 impl DexEngine {
