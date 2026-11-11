@@ -213,7 +213,12 @@ impl AudioManager {
         self.tracks
             .keys()
             .copied()
-            .filter(|id| self.tracks.get(id).map(|t| t.state == AudioState::Playing).unwrap_or(false))
+            .filter(|id| {
+                self.tracks
+                    .get(id)
+                    .map(|t| t.state == AudioState::Playing)
+                    .unwrap_or(false)
+            })
             .collect()
     }
 
