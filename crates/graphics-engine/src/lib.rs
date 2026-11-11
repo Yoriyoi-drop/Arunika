@@ -360,6 +360,35 @@ impl GraphicsEngine {
         Ok(())
     }
 
+    /// Gambar titik (satu piksel) pada bitmap.
+    pub fn draw_point(
+        &mut self,
+        bitmap_id: u64,
+        x: i32,
+        y: i32,
+        warna: Color,
+    ) -> Result<(), GraphicsError> {
+        let bitmap = self
+            .bitmap_mut(bitmap_id)
+            .ok_or(GraphicsError::BitmapNotFound(bitmap_id))?;
+        let lebar = bitmap.lebar as i32;
+        let tinggi = bitmap.tinggi as i32;
+        if x < 0 || y < 0 || x >= lebar || y >= tinggi {
+            return Err(GraphicsError::RectOutOfBounds {
+                kiri: x,
+                atas: y,
+                kanan: x + 1,
+                bawah: y + 1,
+            });
+        }
+        let i = (y as usize * lebar as usize + x as usize) * 4;
+        bitmap.piksel[i] = warna.r;
+        bitmap.piksel[i + 1] = warna.g;
+        bitmap.piksel[i + 2] = warna.b;
+        bitmap.piksel[i + 3] = warna.a;
+        Ok(())
+    }
+
     /// Jumlah bitmap yang dikelola.
     pub fn len(&self) -> usize {
         self.bitmaps.len()
@@ -515,6 +544,25 @@ mod tests {
         let mut g = GraphicsEngine::baru();
         let id = g.buat_bitmap(4, 4).unwrap();
         let err = g.draw_line(id, -1, 0, 3, 3, Color::RED).unwrap_err();
+        assert!(matches!(err, GraphicsError::RectOutOfBounds { .. }));
+    }
+
+    #[test]
+    fn draw_point_mengisi_piksel() {
+        let mut g = GraphicsEngine::baru();
+        let id = g.buat_bitmap(4, 4).unwrap();
+        g.draw_color(id, Color::WHITE).unwrap();
+        g.draw_point(id, 2, 1, Color::RED).unwrap();
+        let b = g.bitmap(id).unwrap();
+        assert_eq!(b.baca_piksel(2, 1), Some(Color::RED));
+        assert_eq!(b.baca_piksel(0, 0), Some(Color::WHITE));
+    }
+
+    #[test]
+    fn draw_point_luar_batas_ditolak() {
+        let mut g = GraphicsEngine::baru();
+        let id = g.buat_bitmap(4, 4).unwrap();
+        let err = g.draw_point(id, 4, 0, Color::RED).unwrap_err();
         assert!(matches!(err, GraphicsError::RectOutOfBounds { .. }));
     }
 }
