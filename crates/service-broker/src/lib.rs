@@ -194,6 +194,12 @@ impl ClipboardManager {
         self.history.len()
     }
 
+    /// Hapus semua riwayat clipboard.
+    pub fn clear(&mut self) {
+        self.history.clear();
+        self.primary = None;
+    }
+
     /// Ambil item riwayat berdasarkan indeks (terbaru = indeks 0).
     pub fn history_at(&self, index: usize) -> Option<&ClipData> {
         self.history.get(index)
@@ -319,6 +325,16 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(cb.history_len(), 2);
+    }
+
+    #[test]
+    fn clear_mengosongkan() {
+        let mut m = ClipboardManager::with_max_history(5);
+        m.set_primary_clip(ClipData::text("a".to_string())).unwrap();
+        m.set_primary_clip(ClipData::text("b".to_string())).unwrap();
+        m.clear();
+        assert_eq!(m.history_len(), 0);
+        assert!(!m.primary_has_text());
     }
 
     #[test]
