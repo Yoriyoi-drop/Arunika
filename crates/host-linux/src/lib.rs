@@ -633,6 +633,11 @@ impl MinifbWindow {
         self.window.get_mouse_down(minifb::MouseButton::Left)
     }
 
+    /// Apakah tombol mouse kanan sedang ditekan.
+    pub fn mouse_right_down(&self) -> bool {
+        self.window.get_mouse_down(minifb::MouseButton::Right)
+    }
+
     /// Jalankan loop presentasi sederhana selama `frames` frame.
     ///
     /// Setiap iterasi mempresentasikan `bitmap`, memeriksa apakah jendela
@@ -1034,6 +1039,13 @@ mod host_window_tests {
     fn minifb_window_set_title_tidak_panic() {
         let mut window = MinifbWindow::new("Arunika Test", 4, 2).expect("jendela harus dibuat");
         window.set_title("Judul Baru");
+        assert!(window.is_open());
+    }
+
+    #[test]
+    fn minifb_window_mouse_right_down_tidak_panic() {
+        let window = MinifbWindow::new("Arunika Test", 4, 2).expect("jendela harus dibuat");
+        let _ = window.mouse_right_down();
         assert!(window.is_open());
     }
 
