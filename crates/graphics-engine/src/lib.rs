@@ -515,6 +515,44 @@ impl GraphicsEngine {
         Ok(())
     }
 
+    /// Gambar lingkaran terisi (scanline) pada bitmap.
+    pub fn draw_circle_filled(
+        &mut self,
+        bitmap_id: u64,
+        cx: i32,
+        cy: i32,
+        radius: i32,
+        warna: Color,
+    ) -> Result<(), GraphicsError> {
+        if radius < 0 {
+            return Err(GraphicsError::RectOutOfBounds {
+                kiri: cx,
+                atas: cy,
+                kanan: cx,
+                bawah: cy,
+            });
+        }
+        let bitmap = self
+            .bitmap_mut(bitmap_id)
+            .ok_or(GraphicsError::BitmapNotFound(bitmap_id))?;
+        let lebar = bitmap.lebar as i32;
+        let tinggi = bitmap.tinggi as i32;
+        for y in (cy - radius).max(0)..=(cy + radius).min(tinggi - 1) {
+            let dy = y - cy;
+            let half = ((radius * radius - dy * dy) as f64).sqrt() as i32;
+            let x_start = (cx - half).max(0);
+            let x_end = (cx + half).min(lebar - 1);
+            for x in x_start..=x_end {
+                let i = (y as usize * lebar as usize + x as usize) * 4;
+                bitmap.piksel[i] = warna.r;
+                bitmap.piksel[i + 1] = warna.g;
+                bitmap.piksel[i + 2] = warna.b;
+                bitmap.piksel[i + 3] = warna.a;
+            }
+        }
+        Ok(())
+    }
+
     /// Jumlah bitmap yang dikelola.
     pub fn len(&self) -> usize {
         self.bitmaps.len()
@@ -720,6 +758,17 @@ mod tests {
         let b = g.bitmap(id).unwrap();
         assert_eq!(b.baca_piksel(1, 1), Some(Color::BLUE));
         assert_eq!(b.baca_piksel(4, 1), Some(Color::BLUE));
+    }
+
+    #[test]
+    fn draw_circle_filled_mengisi_tengah() {
+        let mut g = GraphicsEngine::baru();
+        let id = g.buat_bitmap(8, 8).unwrap();
+        g.draw_color(id, Color::WHITE).unwrap();
+        g.draw_circle_filled(id, 3, 3, 2, Color::GREEN).unwrap();
+        let b = g.bitmap(id).unwrap();
+        assert_eq!(b.baca_piksel(3, 3), Some(Color::GREEN));
+        assert_eq!(b.baca_piksel(0, 0), Some(Color::WHITE));
     }
 
     #[test]

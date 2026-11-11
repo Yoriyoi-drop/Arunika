@@ -23,6 +23,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `arunika-audio-manager`: `AudioManager::playing_count`.
 - `arunika-dex-engine`: `Heap::alloc_string`.
 - `arunika-dex-engine`: `Heap::alloc_array`.
+- `arunika-graphics-engine`: `GraphicsEngine::draw_circle_filled`.
 - `arunika-graphics-engine`: `GraphicsEngine::draw_rect_outline`.
 - `arunika-graphics-engine`: `GraphicsEngine::draw_triangle`.
 - `arunika-graphics-engine`: `GraphicsEngine::draw_circle`.
