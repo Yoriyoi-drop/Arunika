@@ -362,6 +362,11 @@ impl ActivityManager {
         self.current_task.as_ref().and_then(|id| self.tasks.get(id))
     }
 
+    /// Id task aktif saat ini, bila ada.
+    pub fn current_task_id(&self) -> Option<&str> {
+        self.current_task.as_deref()
+    }
+
     /// Task aktif secara mutable.
     pub fn current_task_mut(&mut self) -> Option<&mut TaskStack> {
         let id = self.current_task.clone()?;
@@ -646,5 +651,13 @@ mod tests {
         let id = am.start_activity(cn, Intent::new()).expect("id");
         assert_eq!(am.find_activity(id).unwrap().id, id);
         assert!(am.find_activity(9999).is_none());
+    }
+
+    #[test]
+    fn activity_manager_current_task_id() {
+        let mut am = ActivityManager::new();
+        assert!(am.current_task_id().is_none());
+        am.create_task("task1");
+        assert_eq!(am.current_task_id(), Some("task1"));
     }
 }
