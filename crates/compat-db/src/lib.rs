@@ -50,6 +50,11 @@ pub fn uses_native_library_named(libraries: &[String], needle: &str) -> bool {
     libraries.iter().any(|l| l.contains(needle))
 }
 
+/// Apakah APK terdeteksi multidex.
+pub fn is_multidex_apk(report: &arunika_apk_loader::ApkReport) -> bool {
+    report.is_multidex
+}
+
 /// Apakah APK meminta izin internet.
 pub fn requires_internet_permission(permissions: &[String]) -> bool {
     permissions
@@ -506,5 +511,34 @@ mod tests {
         assert!(requires_camera_permission(&perms));
         let none: Vec<String> = vec![];
         assert!(!requires_camera_permission(&none));
+    }
+
+    #[test]
+    fn is_multidex_apk_mendeteksi() {
+        let report = arunika_apk_loader::ApkReport {
+            package_name: "pkg.test".to_string(),
+            version_name: "1.0".to_string(),
+            version_code: "1".to_string(),
+            target_sdk: "34".to_string(),
+            min_sdk: "21".to_string(),
+            file_size: 100,
+            mime_type: "application/vnd.android.package-archive".to_string(),
+            jar_seal: "tidak ada".to_string(),
+            permissions: vec![],
+            features: vec![],
+            libraries: vec![],
+            native_libraries: vec![],
+            activities: vec![],
+            launchable_activities: vec![],
+            meta_data: vec![],
+            services: vec![],
+            receivers: vec![],
+            providers: vec![],
+            is_multidex: true,
+            debuggable: None,
+            application_label: None,
+            dex_entries: vec![],
+        };
+        assert!(super::is_multidex_apk(&report));
     }
 }
