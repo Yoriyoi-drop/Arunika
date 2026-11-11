@@ -119,6 +119,16 @@ pub fn requires_alarm_permission(permissions: &[String]) -> bool {
     })
 }
 
+/// Apakah APK meminta izin telepon.
+pub fn requires_phone_permission(permissions: &[String]) -> bool {
+    permissions.iter().any(|p| {
+        p.contains("android.permission.CALL_PHONE")
+            || p.contains("android.permission.READ_PHONE_STATE")
+            || p.contains("android.permission.READ_CALL_LOG")
+            || p.contains("android.permission.WRITE_CALL_LOG")
+    })
+}
+
 /// Apakah APK meminta izin kontak.
 pub fn requires_contacts_permission(permissions: &[String]) -> bool {
     permissions.iter().any(|p| {
@@ -216,6 +226,7 @@ mod tests {
     use super::requires_location_permission;
     use super::requires_microphone_permission;
     use super::requires_nfc_permission;
+    use super::requires_phone_permission;
     use super::requires_storage_permission;
 
     #[test]
@@ -615,6 +626,14 @@ mod tests {
         assert!(requires_contacts_permission(&perms));
         let none: Vec<String> = vec![];
         assert!(!requires_contacts_permission(&none));
+    }
+
+    #[test]
+    fn detects_phone_permission() {
+        let perms = vec!["android.permission.CALL_PHONE".to_string()];
+        assert!(requires_phone_permission(&perms));
+        let none: Vec<String> = vec![];
+        assert!(!requires_phone_permission(&none));
     }
 
     #[test]
