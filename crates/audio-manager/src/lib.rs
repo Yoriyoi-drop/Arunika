@@ -198,8 +198,14 @@ impl AudioManager {
         self.tracks.len()
     }
 
+    /// Apakah tidak ada track yang dimuat.
     pub fn is_empty(&self) -> bool {
         self.tracks.is_empty()
+    }
+
+    /// Hapus track berdasarkan ID. Mengembalikan true bila ada.
+    pub fn remove(&mut self, id: u64) -> bool {
+        self.tracks.remove(&id).is_some()
     }
 
     /// Semua ID track.
@@ -365,5 +371,16 @@ mod tests {
         a.stop_all();
         assert_eq!(a.track(i0).unwrap().state, AudioState::Stopped);
         assert_eq!(a.track(i1).unwrap().state, AudioState::Stopped);
+    }
+
+    #[test]
+    fn remove_dan_is_empty() {
+        let mut a = AudioManager::new();
+        assert!(a.is_empty());
+        let id = a.load("x.mp3");
+        assert!(!a.is_empty());
+        assert!(a.remove(id));
+        assert!(!a.remove(id));
+        assert!(a.is_empty());
     }
 }

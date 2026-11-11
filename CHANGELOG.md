@@ -24,6 +24,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `arunika-host-linux`: `MinifbWindow::set_title`.
 - `arunika-host-linux`: `CrashLogSink::count` dan `clear`.
 - `arunika-graphics-engine`: `GraphicsEngine::draw_point`.
+- `arunika-audio-manager`: `AudioManager::remove` dan `is_empty`.
 - `arunika-audio-manager`: `AudioManager::stop_all` dan `pause_all`.
 - `arunika-apk-loader`: `ApkReport::dex_count` dan `has_launchable_activity`.
 - `arunika-compat-db`: `requires_storage_permission`.
