@@ -32,6 +32,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `arunika-host-linux`: `MinifbWindow::mouse_right_down`.
 - `arunika-host-linux`: `MinifbWindow::set_title`.
 - `arunika-host-linux`: `CrashLogSink::latest_entry`.
+- `arunika-host-linux`: `CrashLogSink::is_empty`.
 - `arunika-host-linux`: `CrashLogSink::count` dan `clear`.
 - `arunika-graphics-engine`: `GraphicsEngine::draw_point`.
 - `arunika-audio-manager`: `AudioManager::remove` dan `is_empty`.
