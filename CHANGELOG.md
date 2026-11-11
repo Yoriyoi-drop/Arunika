@@ -27,6 +27,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `arunika-audio-manager`: `AudioManager::remove` dan `is_empty`.
 - `arunika-audio-manager`: `AudioManager::stop_all` dan `pause_all`.
 - `arunika-apk-loader`: `ApkReport::dex_count` dan `has_launchable_activity`.
+- `arunika-compat-db`: `requires_camera_permission`.
 - `arunika-compat-db`: `requires_storage_permission`.
 - `arunika-compat-db`: `requires_internet_permission`.
 - `arunika-service-broker`: `ClipboardManager::history`.

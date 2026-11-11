@@ -66,6 +66,13 @@ pub fn requires_storage_permission(permissions: &[String]) -> bool {
     })
 }
 
+/// Apakah APK meminta izin kamera.
+pub fn requires_camera_permission(permissions: &[String]) -> bool {
+    permissions
+        .iter()
+        .any(|p| p.contains("android.permission.CAMERA"))
+}
+
 impl CompatibilityReport {
     pub fn from_apk(report: &ApkReport) -> Self {
         let mut framework = FrameworkCoverageModel::empty();
@@ -146,6 +153,7 @@ impl CompatibilityReport {
 mod tests {
     use super::has_google_play_dependency;
     use super::requires_camera_feature;
+    use super::requires_camera_permission;
     use super::requires_internet_permission;
     use super::requires_storage_permission;
 
@@ -490,5 +498,13 @@ mod tests {
         assert!(requires_storage_permission(&perms));
         let none: Vec<String> = vec![];
         assert!(!requires_storage_permission(&none));
+    }
+
+    #[test]
+    fn detects_camera_permission() {
+        let perms = vec!["android.permission.CAMERA".to_string()];
+        assert!(requires_camera_permission(&perms));
+        let none: Vec<String> = vec![];
+        assert!(!requires_camera_permission(&none));
     }
 }
