@@ -834,6 +834,11 @@ impl CrashLogSink {
         Ok(self.entries()?.is_empty())
     }
 
+    /// Apakah berkas crash log ada di disk.
+    pub fn exists(&self) -> bool {
+        self.path.exists()
+    }
+
     /// Hapus berkas crash log, bila ada.
     pub fn clear(&self) -> Result<(), HostLinuxError> {
         match std::fs::remove_file(&self.path) {
@@ -1204,6 +1209,20 @@ mod crash_log_tests {
             .unwrap();
         sink.record(reporter.get(id).unwrap()).unwrap();
         assert!(!sink.is_empty().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crash_log_sink_exists() {
+        let dir = std::env::temp_dir().join(format!("arunika-crashlog4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("crash.log");
+        let sink = CrashLogSink::new(&path);
+        assert!(!sink.exists());
+        let mut reporter = CrashReporter::new();
+        let id = reporter.report(CrashType::Panic, "boom".to_string()).unwrap();
+        sink.record(reporter.get(id).unwrap()).unwrap();
+        assert!(sink.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
