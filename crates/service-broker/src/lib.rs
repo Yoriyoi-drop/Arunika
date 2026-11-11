@@ -137,6 +137,11 @@ impl ClipboardManager {
             .unwrap_or(false)
     }
 
+    /// Ambil teks clipboard primer, bila ada dan berupa teks.
+    pub fn primary_text(&self) -> Option<String> {
+        self.primary.as_ref().and_then(|c| c.text.clone())
+    }
+
     /// Ambil salinan data clipboard primer, atau error bila kosong.
     pub fn get_primary_clip(&self) -> Result<ClipData, ServiceError> {
         self.primary
@@ -218,6 +223,14 @@ mod tests {
 
         let got = cb.get_primary_clip().unwrap();
         assert_eq!(got.text.as_deref(), Some("halo dunia"));
+    }
+
+    #[test]
+    fn primary_text_mengembalikan_teks() {
+        let mut cb = ClipboardManager::new();
+        assert!(cb.primary_text().is_none());
+        cb.set_primary_clip(ClipData::text("halo".to_string())).unwrap();
+        assert_eq!(cb.primary_text(), Some("halo".to_string()));
     }
 
     #[test]

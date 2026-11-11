@@ -40,6 +40,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `arunika-compat-db`: `requires_camera_permission`.
 - `arunika-compat-db`: `requires_storage_permission`.
 - `arunika-compat-db`: `requires_internet_permission`.
+- `arunika-service-broker`: `ClipboardManager::primary_text`.
 - `arunika-service-broker`: `ClipboardManager::history`.
 - `arunika-service-broker`: `ClipboardManager::clear_history`.
 - `arunika-service-broker`: `ClipData::uri` dan `with_uri`.
