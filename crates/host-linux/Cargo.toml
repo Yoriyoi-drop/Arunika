@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+arunika-crash-reporter = { path = "../crash-reporter" }
 arunika-graphics-engine = { path = "../graphics-engine" }
 arunika-sandbox-manager = { path = "../sandbox-manager" }
 libc = "0.2"

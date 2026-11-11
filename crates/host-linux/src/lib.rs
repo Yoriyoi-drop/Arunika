@@ -702,6 +702,71 @@ impl AssetSource for ApkAssetSource {
     }
 }
 
+/// Sink crash report ke berkas teks (satu baris per laporan) di host Linux.
+///
+/// Irusan pertama integrasi crash-reporting ke host: laporan yang dicatat
+/// runtime (panic, eksepsi tidak tertangkap) dapat disimpan ke disk agar
+/// tersedia setelah proses berakhir. Backend nyata (journald/syslog) akan
+/// ditambahkan pada fase berikutnya.
+#[derive(Debug, Clone)]
+pub struct CrashLogSink {
+    path: std::path::PathBuf,
+}
+
+impl CrashLogSink {
+    pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// Catat satu laporan crash ke berkas (append). Direktori induk dibuat
+    /// bila belum ada.
+    pub fn record(
+        &self,
+        report: &arunika_crash_reporter::CrashReport,
+    ) -> Result<(), HostLinuxError> {
+        use std::io::Write;
+        if let Some(parent) = self.path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                HostLinuxError::StorageNotReady(format!("{}: {error}", parent.display()))
+            })?;
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .map_err(|error| {
+                HostLinuxError::StorageNotReady(format!("{}: {error}", self.path.display()))
+            })?;
+        writeln!(
+            file,
+            "{} {} {}",
+            report.id, report.crash_type, report.message
+        )
+        .map_err(|error| {
+            HostLinuxError::StorageNotReady(format!("gagal menulis crash log: {error}"))
+        })?;
+        Ok(())
+    }
+
+    /// Baca semua baris crash log yang tersimpan.
+    pub fn entries(&self) -> Result<Vec<String>, HostLinuxError> {
+        match std::fs::read_to_string(&self.path) {
+            Ok(contents) => Ok(contents.lines().map(str::to_owned).collect()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(HostLinuxError::StorageNotReady(format!(
+                "{}: {error}",
+                self.path.display()
+            ))),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ApkAssetSource, AppDataFileSystem, LinuxPlatformCapabilities};
@@ -928,5 +993,42 @@ mod host_window_tests {
         // Tanpa klik, tombol mouse kiri tidak ditekan.
         assert!(!window.mouse_down());
         assert!(window.is_open());
+    }
+}
+
+#[cfg(test)]
+mod crash_log_tests {
+    use super::CrashLogSink;
+    use arunika_crash_reporter::{CrashReporter, CrashType};
+
+    #[test]
+    fn crash_log_sink_menyimpan_dan_membaca_laporan() {
+        let dir = std::env::temp_dir().join(format!("arunika-crashlog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("crash.log");
+        let sink = CrashLogSink::new(&path);
+
+        assert!(sink.entries().unwrap().is_empty());
+
+        let mut reporter = CrashReporter::new();
+        let id = reporter
+            .report(CrashType::UncaughtException, "null pointer".to_string())
+            .unwrap();
+        let report = reporter.get(id).unwrap();
+        sink.record(report).unwrap();
+
+        let entries = sink.entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].contains("uncaught-exception"));
+        assert!(entries[0].contains("null pointer"));
+
+        // Append laporan kedua.
+        let id2 = reporter
+            .report(CrashType::Panic, "boom".to_string())
+            .unwrap();
+        sink.record(reporter.get(id2).unwrap()).unwrap();
+        assert_eq!(sink.entries().unwrap().len(), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
