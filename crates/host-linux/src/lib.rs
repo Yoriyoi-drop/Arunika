@@ -526,6 +526,11 @@ impl HostWindow {
         (self.width, self.height)
     }
 
+    /// Jumlah piksel pada jendela (width * height).
+    pub fn pixel_count(&self) -> u64 {
+        self.width as u64 * self.height as u64
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
         self.width = width;
         self.height = height;
@@ -1075,6 +1080,12 @@ mod host_window_tests {
         let window = MinifbWindow::new("Arunika Test", 4, 2).expect("jendela harus dibuat");
         let _ = window.key_down(minifb::Key::A);
         assert!(window.is_open());
+    }
+
+    #[test]
+    fn host_window_pixel_count() {
+        let window = HostWindow::new("Arunika Test", 4, 2);
+        assert_eq!(window.pixel_count(), 8);
     }
 
     #[test]

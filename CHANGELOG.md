@@ -32,6 +32,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `arunika-graphics-engine`: `GraphicsEngine::draw_circle`.
 - `arunika-host-linux`: `MinifbWindow::mouse_middle_down`.
 - `arunika-host-linux`: `MinifbWindow::key_down`.
+- `arunika-host-linux`: `HostWindow::pixel_count`.
 - `arunika-host-linux`: `MinifbWindow::mouse_right_down`.
 - `arunika-host-linux`: `MinifbWindow::set_title`.
 - `arunika-host-linux`: `CrashLogSink::latest_entry`.
