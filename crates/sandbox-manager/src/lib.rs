@@ -664,7 +664,10 @@ mod tests {
     #[test]
     fn grant_all_menambahkan() {
         let mut policy = PermissionPolicy::from_permissions(&[]);
-        policy.grant_all(vec!["android.permission.INTERNET".to_string(), "android.permission.CAMERA".to_string()]);
+        policy.grant_all(vec![
+            "android.permission.INTERNET".to_string(),
+            "android.permission.CAMERA".to_string(),
+        ]);
         assert!(policy.is_granted("android.permission.INTERNET"));
         assert!(policy.is_granted("android.permission.CAMERA"));
         assert_eq!(policy.len(), 2);
