@@ -198,6 +198,11 @@ impl CrashReporter {
         self.reports.last()
     }
 
+    /// Jenis crash dari laporan terakhir, bila ada.
+    pub fn latest_type(&self) -> Option<CrashType> {
+        self.reports.last().map(|r| r.crash_type)
+    }
+
     /// Hapus semua laporan.
     pub fn clear(&mut self) {
         self.reports.clear();
@@ -284,6 +289,14 @@ mod tests {
         r.clear();
         assert!(r.is_empty());
         assert!(r.latest().is_none());
+    }
+
+    #[test]
+    fn latest_type_mengembalikan_jenis() {
+        let mut r = CrashReporter::new();
+        assert!(r.latest_type().is_none());
+        r.report(CrashType::OutOfMemory, "oom".to_string()).unwrap();
+        assert_eq!(r.latest_type(), Some(CrashType::OutOfMemory));
     }
 
     #[test]
