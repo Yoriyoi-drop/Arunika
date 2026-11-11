@@ -27,6 +27,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `arunika-dex-engine`: `Heap::string_mut`.
 - `arunika-dex-engine`: `Heap::alloc_string`.
 - `arunika-dex-engine`: `Heap::alloc_array`.
+- `arunika-graphics-engine`: `GraphicsEngine::draw_vertical_line`.
 - `arunika-graphics-engine`: `GraphicsEngine::draw_horizontal_line`.
 - `arunika-graphics-engine`: `GraphicsEngine::has_bitmap`.
 - `arunika-graphics-engine`: `GraphicsEngine::draw_circle_filled`.

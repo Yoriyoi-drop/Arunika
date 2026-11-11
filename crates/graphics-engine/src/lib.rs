@@ -570,6 +570,18 @@ impl GraphicsEngine {
         self.draw_line(bitmap_id, x0, y, x1, y, warna)
     }
 
+    /// Gambar garis vertikal pada bitmap.
+    pub fn draw_vertical_line(
+        &mut self,
+        bitmap_id: u64,
+        x: i32,
+        y0: i32,
+        y1: i32,
+        warna: Color,
+    ) -> Result<(), GraphicsError> {
+        self.draw_line(bitmap_id, x, y0, x, y1, warna)
+    }
+
     /// Jumlah bitmap yang dikelola.
     pub fn len(&self) -> usize {
         self.bitmaps.len()
@@ -737,6 +749,17 @@ mod tests {
         let b = g.bitmap(id).unwrap();
         assert_eq!(b.baca_piksel(2, 2), Some(Color::RED));
         assert_eq!(b.baca_piksel(2, 3), Some(Color::WHITE));
+    }
+
+    #[test]
+    fn draw_vertical_line_mengisi() {
+        let mut g = GraphicsEngine::baru();
+        let id = g.buat_bitmap(6, 6).unwrap();
+        g.draw_color(id, Color::WHITE).unwrap();
+        g.draw_vertical_line(id, 2, 1, 4, Color::RED).unwrap();
+        let b = g.bitmap(id).unwrap();
+        assert_eq!(b.baca_piksel(2, 2), Some(Color::RED));
+        assert_eq!(b.baca_piksel(3, 2), Some(Color::WHITE));
     }
 
     #[test]
