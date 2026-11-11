@@ -83,6 +83,30 @@ pub fn validate_relative_path(path: &str) -> Result<&str, SandboxError> {
     Ok(path)
 }
 
+/// Nama paket Android yang valid (mis. `com.contoh.aplikasi`).
+///
+/// Hanya huruf, angka, dan titik yang diterima; setiap segmen harus
+/// dimulai dengan huruf; tidak boleh ada segmen kosong atau `..`.
+pub fn validate_package_name(name: &str) -> Result<&str, SandboxError> {
+    if name.is_empty() {
+        return Err(SandboxError::PathEscape("nama paket kosong".to_string()));
+    }
+    for segment in name.split('.') {
+        if segment.is_empty() {
+            return Err(SandboxError::PathEscape(name.to_string()));
+        }
+        let mut chars = segment.chars();
+        match chars.next() {
+            Some(c) if c.is_ascii_alphabetic() => {}
+            _ => return Err(SandboxError::PathEscape(name.to_string())),
+        }
+        if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(SandboxError::PathEscape(name.to_string()));
+        }
+    }
+    Ok(name)
+}
+
 /// Nama berkas relatif yang aman di dalam direktori aplikasi.
 ///
 /// Hanya satu komponen nama biasa yang diterima: pemisah path, awalan
@@ -442,7 +466,7 @@ mod tests {
     use super::{
         AssetSource, AuditOutcome, ConfinedRoot, MAX_APP_FILE_NAME, MemoryAssetSource,
         PermissionPolicy, SandboxAudit, SandboxPolicy, validate_asset_name, validate_file_name,
-        validate_relative_path,
+        validate_package_name, validate_relative_path,
     };
 
     #[test]
@@ -640,5 +664,17 @@ mod tests {
         assert!(validate_relative_path("a//b").is_err());
         assert!(validate_relative_path("a/./b").is_err());
         assert!(validate_relative_path("").is_err());
+    }
+
+    #[test]
+    fn validate_package_name_menerima_dan_menolak() {
+        assert_eq!(
+            validate_package_name("com.contoh.aplikasi").unwrap(),
+            "com.contoh.aplikasi"
+        );
+        assert!(validate_package_name("123.bad").is_err());
+        assert!(validate_package_name("com..bad").is_err());
+        assert!(validate_package_name("").is_err());
+        assert!(validate_package_name("com.contoh-").is_err());
     }
 }

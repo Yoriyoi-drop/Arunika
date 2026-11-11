@@ -36,6 +36,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `arunika-service-broker`: `ClipData::html` dan `with_label`.
 - `arunika-threading`: `ThreadManager::find_by_name`.
 - `arunika-threading`: `ThreadManager::thread_mut` dan `Mutex::nilai_mut`.
+- `arunika-sandbox-manager`: `validate_package_name`.
 - `arunika-sandbox-manager`: `validate_relative_path` untuk path multi-komponen.
 - `arunika-graphics-engine`: `GraphicsEngine::draw_line` (Bresenham).
 - `arunika-activity-runtime`: `ActivityManager` (task + intent).
