@@ -19,6 +19,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
 ### Ditambahkan
 
+- `arunika-graphics-engine`: `GraphicsEngine::draw_circle`.
 - `arunika-host-linux`: `MinifbWindow::set_title`.
 - `arunika-host-linux`: `CrashLogSink::count` dan `clear`.
 - `arunika-graphics-engine`: `GraphicsEngine::draw_point`.

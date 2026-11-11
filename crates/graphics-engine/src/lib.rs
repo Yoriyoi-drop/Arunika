@@ -389,6 +389,61 @@ impl GraphicsEngine {
         Ok(())
     }
 
+    /// Gambar lingkaran (midpoint) pada bitmap.
+    pub fn draw_circle(
+        &mut self,
+        bitmap_id: u64,
+        cx: i32,
+        cy: i32,
+        radius: i32,
+        warna: Color,
+    ) -> Result<(), GraphicsError> {
+        if radius < 0 {
+            return Err(GraphicsError::RectOutOfBounds {
+                kiri: cx,
+                atas: cy,
+                kanan: cx,
+                bawah: cy,
+            });
+        }
+        let bitmap = self
+            .bitmap_mut(bitmap_id)
+            .ok_or(GraphicsError::BitmapNotFound(bitmap_id))?;
+        let lebar = bitmap.lebar as i32;
+        let tinggi = bitmap.tinggi as i32;
+        let mut x = radius;
+        let mut y = 0;
+        let mut err = 1 - radius;
+        while x >= y {
+            for (px, py) in [
+                (cx + x, cy + y),
+                (cx + y, cy + x),
+                (cx - y, cy + x),
+                (cx - x, cy + y),
+                (cx - x, cy - y),
+                (cx - y, cy - x),
+                (cx + y, cy - x),
+                (cx + x, cy - y),
+            ] {
+                if px >= 0 && py >= 0 && px < lebar && py < tinggi {
+                    let i = (py as usize * lebar as usize + px as usize) * 4;
+                    bitmap.piksel[i] = warna.r;
+                    bitmap.piksel[i + 1] = warna.g;
+                    bitmap.piksel[i + 2] = warna.b;
+                    bitmap.piksel[i + 3] = warna.a;
+                }
+            }
+            y += 1;
+            if err < 0 {
+                err += 2 * y + 1;
+            } else {
+                x -= 1;
+                err += 2 * (y - x) + 1;
+            }
+        }
+        Ok(())
+    }
+
     /// Jumlah bitmap yang dikelola.
     pub fn len(&self) -> usize {
         self.bitmaps.len()
@@ -563,6 +618,25 @@ mod tests {
         let mut g = GraphicsEngine::baru();
         let id = g.buat_bitmap(4, 4).unwrap();
         let err = g.draw_point(id, 4, 0, Color::RED).unwrap_err();
+        assert!(matches!(err, GraphicsError::RectOutOfBounds { .. }));
+    }
+
+    #[test]
+    fn draw_circle_mengisi_piksel_tengah() {
+        let mut g = GraphicsEngine::baru();
+        let id = g.buat_bitmap(7, 7).unwrap();
+        g.draw_color(id, Color::WHITE).unwrap();
+        g.draw_circle(id, 3, 3, 2, Color::RED).unwrap();
+        let b = g.bitmap(id).unwrap();
+        assert_eq!(b.baca_piksel(3, 3), Some(Color::WHITE));
+        assert_eq!(b.baca_piksel(5, 3), Some(Color::RED));
+    }
+
+    #[test]
+    fn draw_circle_radius_negatif_ditolak() {
+        let mut g = GraphicsEngine::baru();
+        let id = g.buat_bitmap(4, 4).unwrap();
+        let err = g.draw_circle(id, 1, 1, -1, Color::RED).unwrap_err();
         assert!(matches!(err, GraphicsError::RectOutOfBounds { .. }));
     }
 }
