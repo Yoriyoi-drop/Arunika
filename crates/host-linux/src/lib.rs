@@ -628,6 +628,28 @@ impl MinifbWindow {
         self.window.get_mouse_down(minifb::MouseButton::Left)
     }
 
+    /// Jalankan loop presentasi sederhana selama `frames` frame.
+    ///
+    /// Setiap iterasi mempresentasikan `bitmap`, memeriksa apakah jendela
+    /// masih terbuka, dan menunggu ~16 ms. Mengembalikan jumlah frame yang
+    /// benar-benar dipresentasikan (berhenti lebih awal bila jendela ditutup).
+    pub fn run_for_frames(
+        &mut self,
+        bitmap: &arunika_graphics_engine::Bitmap,
+        frames: usize,
+    ) -> Result<usize, HostLinuxError> {
+        let mut presented = 0usize;
+        for _ in 0..frames {
+            if !self.window.is_open() {
+                break;
+            }
+            self.present(bitmap)?;
+            presented += 1;
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        Ok(presented)
+    }
+
     pub fn present(
         &mut self,
         bitmap: &arunika_graphics_engine::Bitmap,
@@ -978,6 +1000,18 @@ mod host_window_tests {
         let mut bitmap = Bitmap::baru(9, 4, 2).expect("bitmap valid");
         bitmap.piksel[0] = 255;
         window.present(&bitmap).expect("present harus berhasil");
+    }
+
+    #[test]
+    fn minifb_window_run_for_frames_mempresentasikan() {
+        let mut window =
+            MinifbWindow::new("Arunika Loop Test", 4, 2).expect("jendela harus dibuat");
+        let bitmap = Bitmap::baru(7, 4, 2).expect("bitmap valid");
+        let presented = window
+            .run_for_frames(&bitmap, 3)
+            .expect("loop harus berhasil");
+        assert_eq!(presented, 3);
+        assert!(window.is_open());
     }
 
     #[test]

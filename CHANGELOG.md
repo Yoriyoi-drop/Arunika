@@ -19,6 +19,8 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
 ### Ditambahkan
 
+- `arunika-host-linux`: `MinifbWindow::run_for_frames` untuk loop presentasi
+  sederhana dengan penghitungan frame, irisan pertama event loop host.
 - `arunika-host-linux`: kontrak `AudioBackend` beserta `NullAudioBackend` dan
   `CommandAudioBackend` (pw-play/paplay/aplay), irisan pertama integrasi audio
   host Linux.
