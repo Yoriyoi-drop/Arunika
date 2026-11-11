@@ -213,6 +213,11 @@ impl ThreadManager {
         ids
     }
 
+    /// Hapus thread dengan id tertentu. Mengembalikan true bila ada.
+    pub fn remove(&mut self, id: u64) -> bool {
+        self.threads.remove(&id).is_some()
+    }
+
     /// Hapus semua thread yang sudah Terminated.
     pub fn bersihkan_terminated(&mut self) -> usize {
         let sebelum = self.threads.len();
@@ -454,6 +459,15 @@ mod tests {
         assert_eq!(m.active_count(), 1);
         m.akhiri(id).unwrap();
         assert_eq!(m.active_count(), 0);
+    }
+
+    #[test]
+    fn remove_menghapus_thread() {
+        let mut m = ThreadManager::baru();
+        let id = m.buat_thread("t".to_string());
+        assert!(m.remove(id));
+        assert!(!m.remove(id));
+        assert!(m.apakah_kosong());
     }
 
     #[test]

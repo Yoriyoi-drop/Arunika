@@ -69,6 +69,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `arunika-service-broker`: `ClipData::html` dan `with_label`.
 - `arunika-threading`: `Mutex::is_locked`.
 - `arunika-threading`: `ThreadManager::find_by_name_mut`.
+- `arunika-threading`: `ThreadManager::remove`.
 - `arunika-threading`: `ThreadManager::active_count`.
 - `arunika-threading`: `ThreadManager::find_by_name`.
 - `arunika-threading`: `ThreadManager::thread_mut` dan `Mutex::nilai_mut`.
