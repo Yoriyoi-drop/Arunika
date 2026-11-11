@@ -208,6 +208,15 @@ impl AudioManager {
         self.tracks.is_empty()
     }
 
+    /// Daftar id track yang sedang Playing.
+    pub fn playing_ids(&self) -> Vec<u64> {
+        self.tracks
+            .keys()
+            .copied()
+            .filter(|id| self.tracks.get(id).map(|t| t.state == AudioState::Playing).unwrap_or(false))
+            .collect()
+    }
+
     /// Jumlah track yang sedang Playing.
     pub fn playing_count(&self) -> usize {
         self.tracks
@@ -434,6 +443,17 @@ mod tests {
         assert_eq!(a.playing_count(), 2);
         a.pause(i0).unwrap();
         assert_eq!(a.playing_count(), 1);
+    }
+
+    #[test]
+    fn playing_ids_mendaftar() {
+        let mut a = AudioManager::new();
+        let i0 = a.load("a.mp3");
+        let i1 = a.load("b.mp3");
+        a.play(i0).unwrap();
+        a.play(i1).unwrap();
+        a.pause(i1).unwrap();
+        assert_eq!(a.playing_ids(), vec![i0]);
     }
 
     #[test]
