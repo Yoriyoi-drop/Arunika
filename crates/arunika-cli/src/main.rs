@@ -744,7 +744,8 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
         .with_file_system(std::sync::Arc::new(file_system))
         .with_crash_sink(std::sync::Arc::new(arunika_host_linux::CrashLogSink::new(
             data_root.join("crash.log"),
-        )));
+        )))
+        .with_clipboard_backend(std::sync::Arc::new(arunika_host_linux::SystemClipboard));
     match arunika_host_linux::ApkAssetSource::new(path) {
         Ok(source) => resolver = resolver.with_assets(std::sync::Arc::new(source)),
         Err(error) => eprintln!("Peringatan: aset APK tidak tersedia ({error})."),

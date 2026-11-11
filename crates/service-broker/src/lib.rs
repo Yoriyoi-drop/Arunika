@@ -63,6 +63,15 @@ impl ClipData {
     }
 }
 
+/// Kontrak backend clipboard host yang dapat diimplementasikan platform.
+///
+/// Memungkinkan domain (framework-api) menyerahkan operasi clipboard ke host
+/// tanpa bergantung pada detail platform.
+pub trait ClipboardBackend: Send + Sync + std::fmt::Debug {
+    fn get_text(&self) -> Result<Option<String>, String>;
+    fn set_text(&self, text: &str) -> Result<(), String>;
+}
+
 /// Manajer clipboard dalam proses.
 ///
 /// Simpan satu slot primer per instance runtime. Untuk produksi, ini akan

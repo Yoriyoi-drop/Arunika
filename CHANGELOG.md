@@ -19,6 +19,11 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
 ### Ditambahkan
 
+- `arunika-service-broker`: trait `ClipboardBackend` (host contract).
+- `arunika-host-linux`: `InMemoryClipboard`/`SystemClipboard` mengimplementasikan
+  `ClipboardBackend` domain.
+- `arunika-framework-api`: `AndroidNativeMethods::with_clipboard_backend` dan
+  `ClipboardManager` methods kini menggunakan backend host bila ada.
 - `arunika-crash-reporter`: trait `CrashSink` (host contract) untuk menyerahkan
   laporan crash ke backend host.
 - `arunika-host-linux`: implementasi `CrashSink` untuk `CrashLogSink`.

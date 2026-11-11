@@ -110,6 +110,8 @@ pub struct AndroidNativeMethods {
     audio_manager: std::sync::Arc<std::sync::Mutex<AudioManager>>,
     /// Manajer clipboard dalam proses (model, tanpa backend host nyata).
     clipboard_manager: std::sync::Arc<std::sync::Mutex<ClipboardManager>>,
+    /// Backend clipboard host (opsional).
+    clipboard_backend: Option<Arc<dyn arunika_service_broker::ClipboardBackend>>,
     /// Manajer thread dalam proses (model, tanpa thread OS nyata).
     thread_manager: std::sync::Arc<std::sync::Mutex<ThreadManager>>,
     /// Mesin virtual Java model untuk panggilan JNI.
@@ -142,6 +144,7 @@ impl Default for AndroidNativeMethods {
             graphics_engine: std::sync::Arc::new(std::sync::Mutex::new(GraphicsEngine::baru())),
             audio_manager: std::sync::Arc::new(std::sync::Mutex::new(AudioManager::new())),
             clipboard_manager: std::sync::Arc::new(std::sync::Mutex::new(ClipboardManager::new())),
+            clipboard_backend: None,
             thread_manager: std::sync::Arc::new(std::sync::Mutex::new(ThreadManager::baru())),
             java_vm: std::sync::Arc::new(std::sync::Mutex::new(JavaVm::baru())),
             crash_reporter: std::sync::Arc::new(std::sync::Mutex::new(CrashReporter::new())),
@@ -193,6 +196,14 @@ impl AndroidNativeMethods {
 
     pub fn with_crash_sink(mut self, sink: Arc<dyn arunika_crash_reporter::CrashSink>) -> Self {
         self.crash_sink = Some(sink);
+        self
+    }
+
+    pub fn with_clipboard_backend(
+        mut self,
+        backend: Arc<dyn arunika_service_broker::ClipboardBackend>,
+    ) -> Self {
+        self.clipboard_backend = Some(backend);
         self
     }
 
@@ -1966,35 +1977,47 @@ impl AndroidNativeMethods {
                     .and_then(|r| heap.string(r))
                     .map(str::to_owned)
                     .unwrap_or_default();
-                let mut manager = self
-                    .clipboard_manager
-                    .lock()
-                    .map_err(|_| "kunci clipboard gagal".to_string())?;
-                manager
-                    .set_primary_clip(arunika_service_broker::ClipData::text(text))
-                    .map_err(|e| e.to_string())?;
+                if let Some(backend) = &self.clipboard_backend {
+                    let _ = backend.set_text(&text);
+                } else {
+                    let mut manager = self
+                        .clipboard_manager
+                        .lock()
+                        .map_err(|_| "kunci clipboard gagal".to_string())?;
+                    manager
+                        .set_primary_clip(arunika_service_broker::ClipData::text(text))
+                        .map_err(|e| e.to_string())?;
+                }
                 Ok(Value::Int(0))
             })()),
             ("getText", "()Ljava/lang/CharSequence;") | ("getText", "()Ljava/lang/String;") => {
                 Some((|| {
-                    let manager = self
-                        .clipboard_manager
-                        .lock()
-                        .map_err(|_| "kunci clipboard gagal".to_string())?;
-                    let text = manager
-                        .get_primary_clip()
-                        .ok()
-                        .and_then(|c| c.text)
-                        .unwrap_or_default();
+                    let text = if let Some(backend) = &self.clipboard_backend {
+                        backend.get_text().ok().flatten().unwrap_or_default()
+                    } else {
+                        let manager = self
+                            .clipboard_manager
+                            .lock()
+                            .map_err(|_| "kunci clipboard gagal".to_string())?;
+                        manager
+                            .get_primary_clip()
+                            .ok()
+                            .and_then(|c| c.text)
+                            .unwrap_or_default()
+                    };
                     Ok(heap.alloc(Object::String(text)))
                 })())
             }
             ("hasText", "()Z") => Some((|| {
-                let manager = self
-                    .clipboard_manager
-                    .lock()
-                    .map_err(|_| "kunci clipboard gagal".to_string())?;
-                let has = manager.has_primary_clip();
+                let has = if let Some(backend) = &self.clipboard_backend {
+                    backend.get_text().ok().flatten().is_some()
+                } else {
+                    let manager = self
+                        .clipboard_manager
+                        .lock()
+                        .map_err(|_| "kunci clipboard gagal".to_string())?;
+                    manager.has_primary_clip()
+                };
                 Ok(Value::Int(i32::from(has)))
             })()),
             ("setPrimaryClip", "(Landroid/content/ClipData;)V") => Some(Ok(Value::Int(0))),
@@ -6830,6 +6853,62 @@ mod tests {
         assert_eq!(recorded, vec!["boom".to_string()]);
         // In-memory reporter juga terisi.
         assert_eq!(resolver.crash_reports().len(), 1);
+    }
+
+    #[test]
+    fn clipboard_backend_host_dipakai() {
+        #[derive(Debug)]
+        struct MockBackend(std::sync::Mutex<Option<String>>);
+        impl arunika_service_broker::ClipboardBackend for MockBackend {
+            fn get_text(&self) -> Result<Option<String>, String> {
+                Ok(self.0.lock().unwrap().clone())
+            }
+            fn set_text(&self, text: &str) -> Result<(), String> {
+                *self.0.lock().unwrap() = Some(text.to_owned());
+                Ok(())
+            }
+        }
+        let backend = std::sync::Arc::new(MockBackend(std::sync::Mutex::new(None)));
+        let resolver = AndroidNativeMethods::new().with_clipboard_backend(backend.clone());
+        let mut heap = Heap::new();
+        let name = heap.alloc(Object::String("clipboard".to_owned()));
+        let service = resolver
+            .invoke_described(
+                &mut heap,
+                "Landroid/content/Context;",
+                "getSystemService",
+                "(Ljava/lang/String;)Ljava/lang/Object;",
+                &[Value::Int(0), name],
+            )
+            .unwrap()
+            .unwrap();
+        let reference = service.as_ref().unwrap();
+        // Pre-fill backend.
+        arunika_service_broker::ClipboardBackend::set_text(backend.as_ref(), "dari host").unwrap();
+        let got = resolver
+            .invoke_described(
+                &mut heap,
+                "Landroid/content/ClipboardManager;",
+                "getText",
+                "()Ljava/lang/CharSequence;",
+                &[Value::Ref(reference)],
+            )
+            .unwrap()
+            .unwrap();
+        let ref_idx = got.as_ref().unwrap();
+        assert_eq!(heap.string(ref_idx).unwrap(), "dari host");
+        // hasText
+        let has = resolver
+            .invoke_described(
+                &mut heap,
+                "Landroid/content/ClipboardManager;",
+                "hasText",
+                "()Z",
+                &[Value::Ref(reference)],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(has, Value::Int(1));
     }
 
     #[test]

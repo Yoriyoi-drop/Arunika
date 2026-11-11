@@ -1073,16 +1073,10 @@ mod crash_log_tests {
     }
 }
 
-/// Kontrak backend clipboard host Linux.
-pub trait ClipboardBackend {
-    fn get_text(&self) -> Result<Option<String>, HostLinuxError>;
-    fn set_text(&mut self, text: &str) -> Result<(), HostLinuxError>;
-}
-
 /// Clipboard dalam memori (fallback dan untuk pengujian).
-#[derive(Debug, Clone, Default)]
+#[derive(Default)]
 pub struct InMemoryClipboard {
-    text: Option<String>,
+    text: std::sync::Mutex<Option<String>>,
 }
 
 impl InMemoryClipboard {
@@ -1091,14 +1085,20 @@ impl InMemoryClipboard {
     }
 }
 
-impl ClipboardBackend for InMemoryClipboard {
-    fn get_text(&self) -> Result<Option<String>, HostLinuxError> {
-        Ok(self.text.clone())
+impl arunika_service_broker::ClipboardBackend for InMemoryClipboard {
+    fn get_text(&self) -> Result<Option<String>, String> {
+        Ok(self.text.lock().unwrap().clone())
     }
 
-    fn set_text(&mut self, text: &str) -> Result<(), HostLinuxError> {
-        self.text = Some(text.to_owned());
+    fn set_text(&self, text: &str) -> Result<(), String> {
+        *self.text.lock().unwrap() = Some(text.to_owned());
         Ok(())
+    }
+}
+
+impl std::fmt::Debug for InMemoryClipboard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InMemoryClipboard").finish()
     }
 }
 
@@ -1107,8 +1107,8 @@ impl ClipboardBackend for InMemoryClipboard {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemClipboard;
 
-impl ClipboardBackend for SystemClipboard {
-    fn get_text(&self) -> Result<Option<String>, HostLinuxError> {
+impl arunika_service_broker::ClipboardBackend for SystemClipboard {
+    fn get_text(&self) -> Result<Option<String>, String> {
         for (prog, args) in [
             ("wl-paste", &[][..]),
             ("xclip", &["-o", "-selection", "clipboard"][..]),
@@ -1123,7 +1123,7 @@ impl ClipboardBackend for SystemClipboard {
         Ok(None)
     }
 
-    fn set_text(&mut self, text: &str) -> Result<(), HostLinuxError> {
+    fn set_text(&self, text: &str) -> Result<(), String> {
         for (prog, args) in [
             ("wl-copy", &[][..]),
             ("xclip", &["-selection", "clipboard"][..]),
@@ -1144,19 +1144,18 @@ impl ClipboardBackend for SystemClipboard {
             let _ = child.wait();
             return Ok(());
         }
-        Err(HostLinuxError::InputNotReady(
-            "tidak ada utilitas clipboard sistem".into(),
-        ))
+        Err("tidak ada utilitas clipboard sistem".to_string())
     }
 }
 
 #[cfg(test)]
 mod clipboard_host_tests {
-    use super::{ClipboardBackend, InMemoryClipboard, SystemClipboard};
+    use super::{InMemoryClipboard, SystemClipboard};
+    use arunika_service_broker::ClipboardBackend;
 
     #[test]
     fn in_memory_clipboard_set_get_clear() {
-        let mut cb = InMemoryClipboard::new();
+        let cb = InMemoryClipboard::new();
         assert!(cb.get_text().unwrap().is_none());
         cb.set_text("halo").unwrap();
         assert_eq!(cb.get_text().unwrap().as_deref(), Some("halo"));
