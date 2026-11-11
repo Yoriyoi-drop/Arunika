@@ -146,6 +146,14 @@ impl ClipboardManager {
         self.primary.as_ref().and_then(|c| c.text.clone())
     }
 
+    /// Apakah clipboard primer berisi teks.
+    pub fn primary_has_text(&self) -> bool {
+        self.primary
+            .as_ref()
+            .map(|c| c.text.is_some())
+            .unwrap_or(false)
+    }
+
     /// Ambil salinan data clipboard primer, atau error bila kosong.
     pub fn get_primary_clip(&self) -> Result<ClipData, ServiceError> {
         self.primary
@@ -236,6 +244,16 @@ mod tests {
         cb.set_primary_clip(ClipData::text("halo".to_string()))
             .unwrap();
         assert_eq!(cb.primary_text(), Some("halo".to_string()));
+    }
+
+    #[test]
+    fn primary_has_text_mendeteksi() {
+        let mut cb = ClipboardManager::new();
+        assert!(!cb.primary_has_text());
+        cb.set_primary_clip(ClipData::text("halo".to_string())).unwrap();
+        assert!(cb.primary_has_text());
+        cb.set_primary_clip(ClipData::html("<b>x</b>".to_string())).unwrap();
+        assert!(!cb.primary_has_text());
     }
 
     #[test]
