@@ -171,6 +171,11 @@ impl ClipboardManager {
         self.max_history
     }
 
+    /// Semua item riwayat, dari terbaru ke terlama.
+    pub fn history(&self) -> &[ClipData] {
+        &self.history
+    }
+
     /// Kosongkan riwayat clipboard (slot primer tidak terpengaruh).
     pub fn clear_history(&mut self) {
         self.history.clear();
@@ -301,5 +306,16 @@ mod tests {
         cb.clear_history();
         assert_eq!(cb.history_len(), 0);
         assert!(cb.has_primary_clip());
+    }
+
+    #[test]
+    fn history_mengembalikan_slice() {
+        let mut cb = ClipboardManager::with_max_history(5);
+        cb.set_primary_clip(ClipData::text("pertama".to_string()))
+            .unwrap();
+        cb.set_primary_clip(ClipData::text("kedua".to_string()))
+            .unwrap();
+        assert_eq!(cb.history().len(), 1);
+        assert_eq!(cb.history()[0].text.as_deref(), Some("pertama"));
     }
 }
