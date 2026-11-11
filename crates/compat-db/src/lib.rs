@@ -50,6 +50,13 @@ pub fn uses_native_library_named(libraries: &[String], needle: &str) -> bool {
     libraries.iter().any(|l| l.contains(needle))
 }
 
+/// Apakah APK meminta izin internet.
+pub fn requires_internet_permission(permissions: &[String]) -> bool {
+    permissions
+        .iter()
+        .any(|p| p.contains("android.permission.INTERNET"))
+}
+
 impl CompatibilityReport {
     pub fn from_apk(report: &ApkReport) -> Self {
         let mut framework = FrameworkCoverageModel::empty();
@@ -130,6 +137,7 @@ impl CompatibilityReport {
 mod tests {
     use super::has_google_play_dependency;
     use super::requires_camera_feature;
+    use super::requires_internet_permission;
 
     #[test]
     fn detects_billing_permission() {
@@ -456,5 +464,13 @@ mod tests {
             .find(|g| g.group == group)
             .unwrap();
         assert!(group.unavailable.contains(&api.to_owned()));
+    }
+
+    #[test]
+    fn detects_internet_permission() {
+        let perms = vec!["android.permission.INTERNET".to_string()];
+        assert!(requires_internet_permission(&perms));
+        let none: Vec<String> = vec![];
+        assert!(!requires_internet_permission(&none));
     }
 }

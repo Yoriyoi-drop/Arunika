@@ -19,6 +19,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
 ### Ditambahkan
 
+- `arunika-compat-db`: `requires_internet_permission`.
 - `arunika-service-broker`: `ClipData::html` dan `with_label`.
 - `arunika-threading`: `ThreadManager::thread_mut` dan `Mutex::nilai_mut`.
 - `arunika-sandbox-manager`: `validate_relative_path` untuk path multi-komponen.
