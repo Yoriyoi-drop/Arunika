@@ -19,6 +19,9 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
 ### Ditambahkan
 
+- `arunika-host-linux`: kontrak `ClipboardBackend` beserta `InMemoryClipboard`
+  dan `SystemClipboard` (Wayland/X11 via wl-copy/xclip/xsel), irisan pertama
+  integrasi clipboard host Linux.
 - `arunika-host-linux`: `CrashLogSink` untuk menyimpan laporan crash ke berkas
   (append) di host Linux, irisan pertama integrasi crash-reporting ke host.
 - `arunika-activity-runtime`: `IntentResolver` untuk resolusi intent eksplisit

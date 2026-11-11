@@ -1032,3 +1032,101 @@ mod crash_log_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// Kontrak backend clipboard host Linux.
+pub trait ClipboardBackend {
+    fn get_text(&self) -> Result<Option<String>, HostLinuxError>;
+    fn set_text(&mut self, text: &str) -> Result<(), HostLinuxError>;
+}
+
+/// Clipboard dalam memori (fallback dan untuk pengujian).
+#[derive(Debug, Clone, Default)]
+pub struct InMemoryClipboard {
+    text: Option<String>,
+}
+
+impl InMemoryClipboard {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl ClipboardBackend for InMemoryClipboard {
+    fn get_text(&self) -> Result<Option<String>, HostLinuxError> {
+        Ok(self.text.clone())
+    }
+
+    fn set_text(&mut self, text: &str) -> Result<(), HostLinuxError> {
+        self.text = Some(text.to_owned());
+        Ok(())
+    }
+}
+
+/// Clipboard sistem Linux via utilitas host (Wayland: wl-copy/wl-paste,
+/// X11: xclip/xsel). Mencoba backend yang tersedia secara berurutan.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemClipboard;
+
+impl ClipboardBackend for SystemClipboard {
+    fn get_text(&self) -> Result<Option<String>, HostLinuxError> {
+        for (prog, args) in [
+            ("wl-paste", &[][..]),
+            ("xclip", &["-o", "-selection", "clipboard"][..]),
+            ("xsel", &["-o", "-b"][..]),
+        ] {
+            if let Ok(output) = std::process::Command::new(prog).args(args).output()
+                && output.status.success()
+            {
+                return Ok(Some(String::from_utf8_lossy(&output.stdout).to_string()));
+            }
+        }
+        Ok(None)
+    }
+
+    fn set_text(&mut self, text: &str) -> Result<(), HostLinuxError> {
+        for (prog, args) in [
+            ("wl-copy", &[][..]),
+            ("xclip", &["-selection", "clipboard"][..]),
+            ("xsel", &["-i", "-b"][..]),
+        ] {
+            let mut child = match std::process::Command::new(prog)
+                .args(args)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+            {
+                Ok(child) => child,
+                Err(_) => continue,
+            };
+            if let Some(stdin) = child.stdin.as_mut() {
+                use std::io::Write;
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let _ = child.wait();
+            return Ok(());
+        }
+        Err(HostLinuxError::InputNotReady(
+            "tidak ada utilitas clipboard sistem".into(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod clipboard_host_tests {
+    use super::{ClipboardBackend, InMemoryClipboard, SystemClipboard};
+
+    #[test]
+    fn in_memory_clipboard_set_get_clear() {
+        let mut cb = InMemoryClipboard::new();
+        assert!(cb.get_text().unwrap().is_none());
+        cb.set_text("halo").unwrap();
+        assert_eq!(cb.get_text().unwrap().as_deref(), Some("halo"));
+    }
+
+    #[test]
+    fn system_clipboard_struct_dapat_dibuat() {
+        let cb = SystemClipboard;
+        // Struct harus dapat dibuat tanpa panic; get_text mungkin None di
+        // lingkungan headless, tetapi tidak boleh panic.
+        let _ = cb.get_text();
+    }
+}
