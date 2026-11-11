@@ -319,6 +319,89 @@ impl TaskStack {
     }
 }
 
+/// Pengelola aktivitas dan task sederhana yang menggabungkan TaskStack
+/// dan IntentResolver.
+#[derive(Debug, Clone, Default)]
+pub struct ActivityManager {
+    /// Task yang terdaftar, keyed by task id.
+    tasks: std::collections::BTreeMap<String, TaskStack>,
+    /// Resolver intent untuk pencarian komponen.
+    resolver: IntentResolver,
+    /// Task aktif saat ini.
+    current_task: Option<String>,
+}
+
+impl ActivityManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn resolver(&self) -> &IntentResolver {
+        &self.resolver
+    }
+
+    pub fn resolver_mut(&mut self) -> &mut IntentResolver {
+        &mut self.resolver
+    }
+
+    /// Daftarkan komponen untuk menangani action tertentu.
+    pub fn register_component(&mut self, action: impl Into<String>, component: ComponentName) {
+        self.resolver.register(action, component);
+    }
+
+    /// Buat task baru bila belum ada, dan jadikan task aktif.
+    pub fn create_task(&mut self, task_id: impl Into<String>) -> &mut TaskStack {
+        let id = task_id.into();
+        self.tasks.entry(id.clone()).or_default();
+        self.current_task = Some(id.clone());
+        self.tasks.get_mut(&id).unwrap()
+    }
+
+    /// Task aktif saat ini.
+    pub fn current_task(&self) -> Option<&TaskStack> {
+        self.current_task.as_ref().and_then(|id| self.tasks.get(id))
+    }
+
+    /// Task aktif secara mutable.
+    pub fn current_task_mut(&mut self) -> Option<&mut TaskStack> {
+        let id = self.current_task.clone()?;
+        self.tasks.get_mut(&id)
+    }
+
+    /// Mulai aktivitas pada task aktif (atau task yang dibuat otomatis).
+    pub fn start_activity(&mut self, component: ComponentName, intent: Intent) -> Option<u64> {
+        let task_id = self
+            .current_task
+            .clone()
+            .unwrap_or_else(|| "default".to_string());
+        if !self.tasks.contains_key(&task_id) {
+            self.tasks.insert(task_id.clone(), TaskStack::new());
+            self.current_task = Some(task_id.clone());
+        }
+        Some(
+            self.tasks
+                .get_mut(&task_id)
+                .unwrap()
+                .start_activity(component, intent, task_id),
+        )
+    }
+
+    /// Akhiri aktivitas berdasarkan id pada task mana pun.
+    pub fn finish_activity(&mut self, id: u64) -> Option<ActivityRecord> {
+        for stack in self.tasks.values_mut() {
+            if stack.contains(id) {
+                return stack.finish_activity(id);
+            }
+        }
+        None
+    }
+
+    /// Jumlah task yang dikelola.
+    pub fn task_count(&self) -> usize {
+        self.tasks.len()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,5 +609,27 @@ mod tests {
         let top = stack.top_mut().unwrap();
         top.transition_to(ActivityState::Resumed).unwrap();
         assert_eq!(stack.top().unwrap().state, ActivityState::Resumed);
+    }
+
+    #[test]
+    fn activity_manager_mulai_dan_akhiri_aktivitas() {
+        let mut am = ActivityManager::new();
+        am.create_task("task1");
+        let cn = ComponentName::new("com.contoh", "Act");
+        let id = am.start_activity(cn, Intent::new()).expect("id");
+        assert_eq!(am.task_count(), 1);
+        assert!(am.current_task().unwrap().contains(id));
+        let removed = am.finish_activity(id).expect("removed");
+        assert_eq!(removed.id, id);
+        assert!(!am.current_task().unwrap().contains(id));
+    }
+
+    #[test]
+    fn activity_manager_resolve_intent() {
+        let mut am = ActivityManager::new();
+        let target = ComponentName::new("com.contoh", "Target");
+        am.register_component("android.intent.action.VIEW", target.clone());
+        let intent = Intent::with_action("android.intent.action.VIEW");
+        assert_eq!(am.resolver().resolve(&intent), Some(target));
     }
 }

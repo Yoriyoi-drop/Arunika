@@ -32,6 +32,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `arunika-threading`: `ThreadManager::thread_mut` dan `Mutex::nilai_mut`.
 - `arunika-sandbox-manager`: `validate_relative_path` untuk path multi-komponen.
 - `arunika-graphics-engine`: `GraphicsEngine::draw_line` (Bresenham).
+- `arunika-activity-runtime`: `ActivityManager` (task + intent).
 - `arunika-activity-runtime`: `TaskStack::find_mut` dan `top_mut`.
 - `arunika-activity-runtime`: `TaskStack::finish_activity` dan `contains`;
   transisi `Created -> Destroyed` diperbolehkan.
