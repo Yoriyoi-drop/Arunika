@@ -152,6 +152,23 @@ impl AudioManager {
         Ok(())
     }
 
+    /// Hentikan semua track yang sedang dimuat.
+    pub fn stop_all(&mut self) {
+        for track in self.tracks.values_mut() {
+            track.state = AudioState::Stopped;
+            track.position_secs = 0.0;
+        }
+    }
+
+    /// Jeda semua track yang sedang Playing.
+    pub fn pause_all(&mut self) {
+        for track in self.tracks.values_mut() {
+            if track.state == AudioState::Playing {
+                track.state = AudioState::Paused;
+            }
+        }
+    }
+
     /// Atur volume track (0.0..=1.0).
     pub fn set_volume(&mut self, id: u64, volume: f32) -> Result<(), AudioError> {
         if !(MIN_VOLUME..=MAX_VOLUME).contains(&volume) {
@@ -330,5 +347,23 @@ mod tests {
         a.load("b.mp3");
         let ids = a.track_ids();
         assert_eq!(ids, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn stop_all_dan_pause_all() {
+        let mut a = AudioManager::new();
+        let i0 = a.load("a.mp3");
+        let i1 = a.load("b.mp3");
+        a.play(i0).unwrap();
+        a.play(i1).unwrap();
+        a.pause_all();
+        assert_eq!(a.track(i0).unwrap().state, AudioState::Paused);
+        assert_eq!(a.track(i1).unwrap().state, AudioState::Paused);
+
+        a.play(i0).unwrap();
+        a.play(i1).unwrap();
+        a.stop_all();
+        assert_eq!(a.track(i0).unwrap().state, AudioState::Stopped);
+        assert_eq!(a.track(i1).unwrap().state, AudioState::Stopped);
     }
 }
