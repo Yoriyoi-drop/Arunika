@@ -19,6 +19,9 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
 ### Ditambahkan
 
+- `arunika-activity-runtime`: `IntentResolver` untuk resolusi intent eksplisit
+  dan implisit (pendaftaran action -> komponen, kandidat, dan resolve), satu
+  langkah menuju resolusi intent nyata pada fase MVP.
 - Host Linux: `MinifbWindow` kini mengekspos polling input host (`keys_pressed`,
   `mouse_position`, `mouse_down`) agar peristiwa keyboard/mouse dapat diteruskan
   ke runtime aplikasi; satu langkah menuju input pengguna nyata pada jendela host.

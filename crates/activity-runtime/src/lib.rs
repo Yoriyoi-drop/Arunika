@@ -183,6 +183,58 @@ impl ActivityRecord {
     }
 }
 
+/// Resolver intent implisit: memetakan action ke komponen yang dapat menanganinya.
+///
+/// Untuk MVP, resolver ini bersifat dalam-proses dan diisi secara eksplisit.
+/// Resolusi intent nyata (query PackageManager) akan ditambahkan pada fase
+/// berikutnya; resolver yang kosong mengembalikan `None` alih-alih menebak.
+#[derive(Debug, Clone, Default)]
+pub struct IntentResolver {
+    /// Pemetaan action -> daftar komponen yang terdaftar.
+    registrations: std::collections::BTreeMap<String, Vec<ComponentName>>,
+}
+
+impl IntentResolver {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Daftarkan komponen untuk menangani action tertentu.
+    pub fn register(&mut self, action: impl Into<String>, component: ComponentName) {
+        self.registrations
+            .entry(action.into())
+            .or_default()
+            .push(component);
+    }
+
+    /// Jumlah action yang terdaftar.
+    pub fn len(&self) -> usize {
+        self.registrations.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.registrations.is_empty()
+    }
+
+    /// Selesaikan intent: eksplisit langsung mengembalikan component-nya;
+    /// implisit mencari komponen pertama yang terdaftar untuk action tersebut.
+    pub fn resolve(&self, intent: &Intent) -> Option<ComponentName> {
+        if let Some(component) = &intent.component {
+            return Some(component.clone());
+        }
+        let action = intent.action.as_ref()?;
+        self.registrations.get(action)?.first().cloned()
+    }
+
+    /// Semua komponen yang terdaftar untuk action tertentu.
+    pub fn candidates(&self, action: &str) -> &[ComponentName] {
+        self.registrations
+            .get(action)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+}
+
 /// Stack task yang berisi daftar aktivitas.
 ///
 /// Aktivitas teratas adalah yang sedang berjalan dan menerima input/fokus.
@@ -396,5 +448,34 @@ mod tests {
         assert!(i.component.is_none());
         assert!(i.extras.is_empty());
         assert!(!i.is_explicit());
+    }
+
+    #[test]
+    fn intent_resolver_eksplisit_dan_implisit() {
+        let mut resolver = IntentResolver::new();
+        assert!(resolver.is_empty());
+
+        let target = ComponentName::new("com.contoh", "TargetActivity");
+        resolver.register("android.intent.action.VIEW", target.clone());
+        assert_eq!(resolver.len(), 1);
+        assert_eq!(resolver.candidates("android.intent.action.VIEW").len(), 1);
+
+        // Eksplisit: langsung mengembalikan komponen target.
+        let eksplisit = Intent::explicit(ComponentName::new("com.lain", "Lain"));
+        assert_eq!(
+            resolver.resolve(&eksplisit).unwrap(),
+            ComponentName::new("com.lain", "Lain")
+        );
+
+        // Implisit: mencari komponen terdaftar untuk action.
+        let implisit = Intent::with_action("android.intent.action.VIEW");
+        assert_eq!(resolver.resolve(&implisit).unwrap(), target);
+
+        // Action tidak terdaftar -> None.
+        let tak_ada = Intent::with_action("android.intent.action.SEND");
+        assert!(resolver.resolve(&tak_ada).is_none());
+
+        // Intent kosong -> None.
+        assert!(resolver.resolve(&Intent::new()).is_none());
     }
 }
