@@ -299,6 +299,67 @@ impl GraphicsEngine {
         Ok(())
     }
 
+    /// Gambar garis (Bresenham) pada bitmap.
+    pub fn draw_line(
+        &mut self,
+        bitmap_id: u64,
+        x0: i32,
+        y0: i32,
+        x1: i32,
+        y1: i32,
+        warna: Color,
+    ) -> Result<(), GraphicsError> {
+        let bitmap = self
+            .bitmap_mut(bitmap_id)
+            .ok_or(GraphicsError::BitmapNotFound(bitmap_id))?;
+        let lebar = bitmap.lebar as i32;
+        let tinggi = bitmap.tinggi as i32;
+        // Klip titik awal/akhir ke dalam batas bitmap.
+        if x0 < 0
+            || y0 < 0
+            || x1 < 0
+            || y1 < 0
+            || x0 >= lebar
+            || y0 >= tinggi
+            || x1 >= lebar
+            || y1 >= tinggi
+        {
+            return Err(GraphicsError::RectOutOfBounds {
+                kiri: x0.min(x1),
+                atas: y0.min(y1),
+                kanan: x0.max(x1) + 1,
+                bawah: y0.max(y1) + 1,
+            });
+        }
+        let mut x = x0;
+        let mut y = y0;
+        let dx = (x1 - x0).abs();
+        let dy = -(y1 - y0).abs();
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut err = dx + dy;
+        loop {
+            let i = (y as usize * lebar as usize + x as usize) * 4;
+            bitmap.piksel[i] = warna.r;
+            bitmap.piksel[i + 1] = warna.g;
+            bitmap.piksel[i + 2] = warna.b;
+            bitmap.piksel[i + 3] = warna.a;
+            if x == x1 && y == y1 {
+                break;
+            }
+            let e2 = 2 * err;
+            if e2 >= dy {
+                err += dy;
+                x += sx;
+            }
+            if e2 <= dx {
+                err += dx;
+                y += sy;
+            }
+        }
+        Ok(())
+    }
+
     /// Jumlah bitmap yang dikelola.
     pub fn len(&self) -> usize {
         self.bitmaps.len()
@@ -435,5 +496,25 @@ mod tests {
             e3.to_string(),
             "persegi panjang di luar batas bitmap: -1,0 4x4"
         );
+    }
+
+    #[test]
+    fn draw_line_diagonal() {
+        let mut g = GraphicsEngine::baru();
+        let id = g.buat_bitmap(4, 4).unwrap();
+        g.draw_color(id, Color::WHITE).unwrap();
+        g.draw_line(id, 0, 0, 3, 3, Color::RED).unwrap();
+        let b = g.bitmap(id).unwrap();
+        for i in 0..4 {
+            assert_eq!(b.baca_piksel(i, i), Some(Color::RED));
+        }
+    }
+
+    #[test]
+    fn draw_line_luar_batas_ditolak() {
+        let mut g = GraphicsEngine::baru();
+        let id = g.buat_bitmap(4, 4).unwrap();
+        let err = g.draw_line(id, -1, 0, 3, 3, Color::RED).unwrap_err();
+        assert!(matches!(err, GraphicsError::RectOutOfBounds { .. }));
     }
 }
