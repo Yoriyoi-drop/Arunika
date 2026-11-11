@@ -638,6 +638,11 @@ impl MinifbWindow {
         self.window.get_mouse_down(minifb::MouseButton::Right)
     }
 
+    /// Apakah tombol keyboard tertentu sedang ditekan.
+    pub fn key_down(&self, key: minifb::Key) -> bool {
+        self.window.get_keys().contains(&key)
+    }
+
     /// Apakah tombol mouse tengah sedang ditekan.
     pub fn mouse_middle_down(&self) -> bool {
         self.window.get_mouse_down(minifb::MouseButton::Middle)
@@ -1057,6 +1062,13 @@ mod host_window_tests {
     fn minifb_window_mouse_right_down_tidak_panic() {
         let window = MinifbWindow::new("Arunika Test", 4, 2).expect("jendela harus dibuat");
         let _ = window.mouse_right_down();
+        assert!(window.is_open());
+    }
+
+    #[test]
+    fn minifb_window_key_down_tidak_panic() {
+        let window = MinifbWindow::new("Arunika Test", 4, 2).expect("jendela harus dibuat");
+        let _ = window.key_down(minifb::Key::A);
         assert!(window.is_open());
     }
 
