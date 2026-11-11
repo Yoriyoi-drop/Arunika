@@ -144,6 +144,11 @@ impl ThreadManager {
         self.threads.values().find(|t| t.nama == nama)
     }
 
+    /// Cari thread berdasarkan nama (mutable).
+    pub fn find_by_name_mut(&mut self, nama: &str) -> Option<&mut Thread> {
+        self.threads.values_mut().find(|t| t.nama == nama)
+    }
+
     /// Mulai thread (New -> Runnable).
     pub fn mulai(&mut self, id: u64) -> Result<(), ThreadError> {
         let thread = self.threads.get_mut(&id).ok_or(ThreadError::NotFound(id))?;
@@ -432,5 +437,16 @@ mod tests {
         let id = m.buat_thread("worker".to_string());
         assert_eq!(m.find_by_name("worker").unwrap().id, id);
         assert!(m.find_by_name("tidak-ada").is_none());
+    }
+
+    #[test]
+    fn find_by_name_mut_mengubah() {
+        let mut m = ThreadManager::baru();
+        let id = m.buat_thread("worker".to_string());
+        if let Some(t) = m.find_by_name_mut("worker") {
+            t.nama = "diubah".to_string();
+        }
+        assert!(m.find_by_name("worker").is_none());
+        assert_eq!(m.find_by_name("diubah").unwrap().id, id);
     }
 }
