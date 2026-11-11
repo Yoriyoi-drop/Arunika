@@ -315,7 +315,9 @@ mod tests {
     #[test]
     fn clear_mengosongkan() {
         let mut reporter = CrashReporter::new();
-        reporter.report(CrashType::Panic, "boom".to_string()).unwrap();
+        reporter
+            .report(CrashType::Panic, "boom".to_string())
+            .unwrap();
         assert_eq!(reporter.len(), 1);
         reporter.clear();
         assert_eq!(reporter.len(), 0);
