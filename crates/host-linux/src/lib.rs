@@ -1156,7 +1156,9 @@ mod crash_log_tests {
         let sink = CrashLogSink::new(&path);
         assert!(sink.latest_entry().unwrap().is_none());
         let mut reporter = CrashReporter::new();
-        let id = reporter.report(CrashType::Panic, "boom".to_string()).unwrap();
+        let id = reporter
+            .report(CrashType::Panic, "boom".to_string())
+            .unwrap();
         sink.record(reporter.get(id).unwrap()).unwrap();
         assert!(sink.latest_entry().unwrap().unwrap().contains("boom"));
         let _ = std::fs::remove_dir_all(&dir);

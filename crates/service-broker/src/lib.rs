@@ -83,7 +83,11 @@ impl ClipData {
 
     /// Apakah data ini tidak mengandung apa pun.
     pub fn is_empty(&self) -> bool {
-        self.text.is_none() && self.html.is_none() && self.label.is_none() && self.extras.is_empty() && self.uri.is_none()
+        self.text.is_none()
+            && self.html.is_none()
+            && self.label.is_none()
+            && self.extras.is_empty()
+            && self.uri.is_none()
     }
 
     /// Tambahkan pasangan kunci/nilai ke extras.
@@ -229,7 +233,8 @@ mod tests {
     fn primary_text_mengembalikan_teks() {
         let mut cb = ClipboardManager::new();
         assert!(cb.primary_text().is_none());
-        cb.set_primary_clip(ClipData::text("halo".to_string())).unwrap();
+        cb.set_primary_clip(ClipData::text("halo".to_string()))
+            .unwrap();
         assert_eq!(cb.primary_text(), Some("halo".to_string()));
     }
 
