@@ -609,6 +609,11 @@ impl MinifbWindow {
         self.window.is_open()
     }
 
+    /// Ubah judul jendela host.
+    pub fn set_title(&mut self, title: &str) {
+        self.window.set_title(title);
+    }
+
     /// Kunci yang sedang ditekan pada jendela host (polling).
     ///
     /// Mengembalikan daftar tombol yang aktif saat ini menurut minifb.
@@ -1023,6 +1028,13 @@ mod host_window_tests {
         let mut bitmap = Bitmap::baru(9, 4, 2).expect("bitmap valid");
         bitmap.piksel[0] = 255;
         window.present(&bitmap).expect("present harus berhasil");
+    }
+
+    #[test]
+    fn minifb_window_set_title_tidak_panic() {
+        let mut window = MinifbWindow::new("Arunika Test", 4, 2).expect("jendela harus dibuat");
+        window.set_title("Judul Baru");
+        assert!(window.is_open());
     }
 
     #[test]
