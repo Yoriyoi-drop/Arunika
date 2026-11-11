@@ -193,6 +193,11 @@ impl AudioManager {
         self.master_volume
     }
 
+    /// Apakah track dengan id tertentu dimuat.
+    pub fn has_track(&self, id: u64) -> bool {
+        self.tracks.contains_key(&id)
+    }
+
     /// Jumlah track yang dimuat.
     pub fn len(&self) -> usize {
         self.tracks.len()
@@ -390,6 +395,16 @@ mod tests {
         assert!(a.remove(id));
         assert!(!a.remove(id));
         assert!(a.is_empty());
+    }
+
+    #[test]
+    fn has_track_mendeteksi() {
+        let mut a = AudioManager::new();
+        assert!(!a.has_track(1));
+        let id = a.load("x.mp3");
+        assert!(a.has_track(id));
+        a.remove(id);
+        assert!(!a.has_track(id));
     }
 
     #[test]
