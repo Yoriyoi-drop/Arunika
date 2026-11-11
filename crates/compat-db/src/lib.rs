@@ -87,6 +87,13 @@ pub fn requires_location_permission(permissions: &[String]) -> bool {
     })
 }
 
+/// Apakah APK meminta izin mikrofon.
+pub fn requires_microphone_permission(permissions: &[String]) -> bool {
+    permissions
+        .iter()
+        .any(|p| p.contains("android.permission.RECORD_AUDIO"))
+}
+
 impl CompatibilityReport {
     pub fn from_apk(report: &ApkReport) -> Self {
         let mut framework = FrameworkCoverageModel::empty();
@@ -170,6 +177,7 @@ mod tests {
     use super::requires_camera_permission;
     use super::requires_internet_permission;
     use super::requires_location_permission;
+    use super::requires_microphone_permission;
     use super::requires_storage_permission;
 
     #[test]
@@ -529,6 +537,14 @@ mod tests {
         assert!(requires_location_permission(&perms));
         let none: Vec<String> = vec![];
         assert!(!requires_location_permission(&none));
+    }
+
+    #[test]
+    fn detects_microphone_permission() {
+        let perms = vec!["android.permission.RECORD_AUDIO".to_string()];
+        assert!(requires_microphone_permission(&perms));
+        let none: Vec<String> = vec![];
+        assert!(!requires_microphone_permission(&none));
     }
 
     #[test]
