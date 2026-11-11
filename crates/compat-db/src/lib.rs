@@ -57,6 +57,15 @@ pub fn requires_internet_permission(permissions: &[String]) -> bool {
         .any(|p| p.contains("android.permission.INTERNET"))
 }
 
+/// Apakah APK meminta izin penyimpanan eksternal.
+pub fn requires_storage_permission(permissions: &[String]) -> bool {
+    permissions.iter().any(|p| {
+        p.contains("android.permission.READ_EXTERNAL_STORAGE")
+            || p.contains("android.permission.WRITE_EXTERNAL_STORAGE")
+            || p.contains("android.permission.MANAGE_EXTERNAL_STORAGE")
+    })
+}
+
 impl CompatibilityReport {
     pub fn from_apk(report: &ApkReport) -> Self {
         let mut framework = FrameworkCoverageModel::empty();
@@ -138,6 +147,7 @@ mod tests {
     use super::has_google_play_dependency;
     use super::requires_camera_feature;
     use super::requires_internet_permission;
+    use super::requires_storage_permission;
 
     #[test]
     fn detects_billing_permission() {
@@ -472,5 +482,13 @@ mod tests {
         assert!(requires_internet_permission(&perms));
         let none: Vec<String> = vec![];
         assert!(!requires_internet_permission(&none));
+    }
+
+    #[test]
+    fn detects_storage_permission() {
+        let perms = vec!["android.permission.WRITE_EXTERNAL_STORAGE".to_string()];
+        assert!(requires_storage_permission(&perms));
+        let none: Vec<String> = vec![];
+        assert!(!requires_storage_permission(&none));
     }
 }
