@@ -308,6 +308,11 @@ impl SandboxAudit {
         &self.entries
     }
 
+    /// Entri audit terakhir, bila ada.
+    pub fn latest(&self) -> Option<&AuditEntry> {
+        self.entries.last()
+    }
+
     /// Jumlah entri dengan hasil ditolak.
     pub fn denied_count(&self) -> usize {
         self.entries
@@ -690,6 +695,14 @@ mod tests {
         assert!(audit.is_empty());
         assert_eq!(audit.len(), 0);
         assert_eq!(audit.denied_count(), 0);
+    }
+
+    #[test]
+    fn sandbox_audit_latest() {
+        let mut audit = SandboxAudit::new();
+        assert!(audit.latest().is_none());
+        audit.record("read", "a", AuditOutcome::Allowed, None);
+        assert_eq!(audit.latest().unwrap().name, "a");
     }
 
     #[test]
