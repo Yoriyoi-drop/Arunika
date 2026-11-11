@@ -43,6 +43,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `arunika-service-broker`: `ClipboardManager::clear_history`.
 - `arunika-service-broker`: `ClipData::uri` dan `with_uri`.
 - `arunika-service-broker`: `ClipData::html` dan `with_label`.
+- `arunika-threading`: `Mutex::is_locked`.
 - `arunika-threading`: `ThreadManager::find_by_name`.
 - `arunika-threading`: `ThreadManager::thread_mut` dan `Mutex::nilai_mut`.
 - `arunika-sandbox-manager`: `validate_package_name`.

@@ -247,6 +247,11 @@ impl<T> Mutex<T> {
     pub fn nilai_mut(&mut self) -> Option<&mut T> {
         self.nilai.as_mut()
     }
+
+    /// Apakah mutex sedang terkunci.
+    pub fn is_locked(&self) -> bool {
+        self.terkunci
+    }
 }
 
 impl<T> Default for Mutex<T>
@@ -409,6 +414,16 @@ mod tests {
         *mx.nilai_mut().unwrap() = 9;
         assert_eq!(mx.nilai(), Some(&9));
         mx.lepas_kunci().unwrap();
+    }
+
+    #[test]
+    fn mutex_is_locked() {
+        let mut mx = Mutex::baru(1i32);
+        assert!(!mx.is_locked());
+        mx.kunci().unwrap();
+        assert!(mx.is_locked());
+        mx.lepas_kunci().unwrap();
+        assert!(!mx.is_locked());
     }
 
     #[test]
