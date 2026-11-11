@@ -170,6 +170,11 @@ impl ClipboardManager {
     pub fn max_history(&self) -> usize {
         self.max_history
     }
+
+    /// Kosongkan riwayat clipboard (slot primer tidak terpengaruh).
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+    }
 }
 
 #[cfg(test)]
@@ -283,5 +288,18 @@ mod tests {
         assert_eq!(d.html.as_deref(), Some("<b>x</b>"));
         assert_eq!(d.label.as_deref(), Some("judul"));
         assert!(!d.is_empty());
+    }
+
+    #[test]
+    fn clear_history_mengosongkan_riwayat() {
+        let mut cb = ClipboardManager::with_max_history(5);
+        cb.set_primary_clip(ClipData::text("pertama".to_string()))
+            .unwrap();
+        cb.set_primary_clip(ClipData::text("kedua".to_string()))
+            .unwrap();
+        assert_eq!(cb.history_len(), 1);
+        cb.clear_history();
+        assert_eq!(cb.history_len(), 0);
+        assert!(cb.has_primary_clip());
     }
 }
