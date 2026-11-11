@@ -331,6 +331,14 @@ impl AndroidNativeMethods {
             .len()
     }
 
+    /// Hapus semua laporan crash yang tersimpan.
+    pub fn clear_crash_reports(&mut self) {
+        self.crash_reporter
+            .lock()
+            .expect("kunci pelapor crash")
+            .clear();
+    }
+
     /// Catat satu crash yang terjadi selama eksekusi aplikasi.
     pub fn record_crash(&self, crash_type: CrashType, message: String) {
         let mut reporter = self.crash_reporter.lock().expect("kunci pelapor crash");
@@ -6924,6 +6932,15 @@ mod tests {
         assert_eq!(resolver.crash_report_count(), 0);
         resolver.record_crash(arunika_crash_reporter::CrashType::Panic, "boom".to_string());
         assert_eq!(resolver.crash_report_count(), 1);
+    }
+
+    #[test]
+    fn clear_crash_reports_mengosongkan() {
+        let mut resolver = AndroidNativeMethods::new();
+        resolver.record_crash(arunika_crash_reporter::CrashType::Panic, "boom".to_string());
+        assert_eq!(resolver.crash_report_count(), 1);
+        resolver.clear_crash_reports();
+        assert_eq!(resolver.crash_report_count(), 0);
     }
 
     #[test]
