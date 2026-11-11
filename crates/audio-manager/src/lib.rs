@@ -203,6 +203,14 @@ impl AudioManager {
         self.tracks.is_empty()
     }
 
+    /// Jumlah track yang sedang Playing.
+    pub fn playing_count(&self) -> usize {
+        self.tracks
+            .values()
+            .filter(|t| t.state == AudioState::Playing)
+            .count()
+    }
+
     /// Hapus track berdasarkan ID. Mengembalikan true bila ada.
     pub fn remove(&mut self, id: u64) -> bool {
         self.tracks.remove(&id).is_some()
@@ -382,5 +390,18 @@ mod tests {
         assert!(a.remove(id));
         assert!(!a.remove(id));
         assert!(a.is_empty());
+    }
+
+    #[test]
+    fn playing_count_menghitung() {
+        let mut a = AudioManager::new();
+        let i0 = a.load("a.mp3");
+        let i1 = a.load("b.mp3");
+        assert_eq!(a.playing_count(), 0);
+        a.play(i0).unwrap();
+        a.play(i1).unwrap();
+        assert_eq!(a.playing_count(), 2);
+        a.pause(i0).unwrap();
+        assert_eq!(a.playing_count(), 1);
     }
 }
