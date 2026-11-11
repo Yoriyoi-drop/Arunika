@@ -78,6 +78,15 @@ pub fn requires_camera_permission(permissions: &[String]) -> bool {
         .any(|p| p.contains("android.permission.CAMERA"))
 }
 
+/// Apakah APK meminta izin lokasi.
+pub fn requires_location_permission(permissions: &[String]) -> bool {
+    permissions.iter().any(|p| {
+        p.contains("android.permission.ACCESS_FINE_LOCATION")
+            || p.contains("android.permission.ACCESS_COARSE_LOCATION")
+            || p.contains("android.permission.ACCESS_BACKGROUND_LOCATION")
+    })
+}
+
 impl CompatibilityReport {
     pub fn from_apk(report: &ApkReport) -> Self {
         let mut framework = FrameworkCoverageModel::empty();
@@ -160,6 +169,7 @@ mod tests {
     use super::requires_camera_feature;
     use super::requires_camera_permission;
     use super::requires_internet_permission;
+    use super::requires_location_permission;
     use super::requires_storage_permission;
 
     #[test]
@@ -511,6 +521,14 @@ mod tests {
         assert!(requires_camera_permission(&perms));
         let none: Vec<String> = vec![];
         assert!(!requires_camera_permission(&none));
+    }
+
+    #[test]
+    fn detects_location_permission() {
+        let perms = vec!["android.permission.ACCESS_FINE_LOCATION".to_string()];
+        assert!(requires_location_permission(&perms));
+        let none: Vec<String> = vec![];
+        assert!(!requires_location_permission(&none));
     }
 
     #[test]
