@@ -311,6 +311,14 @@ impl SandboxAudit {
             .count()
     }
 
+    /// Jumlah entri dengan hasil diizinkan.
+    pub fn allowed_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| e.outcome == AuditOutcome::Allowed)
+            .count()
+    }
+
     /// Hapus semua entri audit.
     pub fn clear(&mut self) {
         self.entries.clear();
@@ -666,6 +674,15 @@ mod tests {
         assert!(audit.is_empty());
         assert_eq!(audit.len(), 0);
         assert_eq!(audit.denied_count(), 0);
+    }
+
+    #[test]
+    fn sandbox_audit_allowed_count() {
+        let mut audit = SandboxAudit::new();
+        audit.record("read", "a", AuditOutcome::Allowed, None);
+        audit.record("read", "b", AuditOutcome::Denied, None);
+        assert_eq!(audit.allowed_count(), 1);
+        assert_eq!(audit.denied_count(), 1);
     }
 
     #[test]
