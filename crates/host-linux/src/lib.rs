@@ -643,6 +643,11 @@ impl MinifbWindow {
         self.window.get_mouse_down(minifb::MouseButton::Right)
     }
 
+    /// Luas area jendela (width * height).
+    pub fn area(&self) -> u64 {
+        self.width as u64 * self.height as u64
+    }
+
     /// Apakah tombol keyboard tertentu sedang ditekan.
     pub fn key_down(&self, key: minifb::Key) -> bool {
         self.window.get_keys().contains(&key)
@@ -1073,6 +1078,12 @@ mod host_window_tests {
         let window = MinifbWindow::new("Arunika Test", 4, 2).expect("jendela harus dibuat");
         let _ = window.mouse_right_down();
         assert!(window.is_open());
+    }
+
+    #[test]
+    fn minifb_window_area() {
+        let window = MinifbWindow::new("Arunika Test", 4, 2).expect("jendela harus dibuat");
+        assert_eq!(window.area(), 8);
     }
 
     #[test]
