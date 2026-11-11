@@ -558,6 +558,18 @@ impl GraphicsEngine {
         self.bitmaps.contains_key(&bitmap_id)
     }
 
+    /// Gambar garis horizontal pada bitmap.
+    pub fn draw_horizontal_line(
+        &mut self,
+        bitmap_id: u64,
+        x0: i32,
+        y: i32,
+        x1: i32,
+        warna: Color,
+    ) -> Result<(), GraphicsError> {
+        self.draw_line(bitmap_id, x0, y, x1, y, warna)
+    }
+
     /// Jumlah bitmap yang dikelola.
     pub fn len(&self) -> usize {
         self.bitmaps.len()
@@ -714,6 +726,17 @@ mod tests {
         let id = g.buat_bitmap(4, 4).unwrap();
         let err = g.draw_line(id, -1, 0, 3, 3, Color::RED).unwrap_err();
         assert!(matches!(err, GraphicsError::RectOutOfBounds { .. }));
+    }
+
+    #[test]
+    fn draw_horizontal_line_mengisi() {
+        let mut g = GraphicsEngine::baru();
+        let id = g.buat_bitmap(6, 6).unwrap();
+        g.draw_color(id, Color::WHITE).unwrap();
+        g.draw_horizontal_line(id, 1, 2, 4, Color::RED).unwrap();
+        let b = g.bitmap(id).unwrap();
+        assert_eq!(b.baca_piksel(2, 2), Some(Color::RED));
+        assert_eq!(b.baca_piksel(2, 3), Some(Color::WHITE));
     }
 
     #[test]
