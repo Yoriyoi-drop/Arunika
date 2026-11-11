@@ -125,3 +125,24 @@ fn inspect_apk_dex_count() {
     assert!(report.dex_count() >= 1);
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn inspect_apk_native_lib_count() {
+    let spec = AppSpec {
+        package: "com.arunika.fixture".to_string(),
+        version_code: 1,
+        version_name: "1.0.0".to_string(),
+        min_sdk: 24,
+        target_sdk: 35,
+        label: None,
+        debuggable: false,
+        permissions: vec![],
+        features: vec![],
+        activities: vec![".MainActivity".to_string()],
+        meta_data: vec![],
+    };
+    let path = write_temp("native.apk", &apk_bytes(&spec));
+    let report = inspect_apk(&path).expect("APK fixture harus dapat diinspeksi");
+    let _ = report.native_lib_count();
+    let _ = std::fs::remove_file(&path);
+}

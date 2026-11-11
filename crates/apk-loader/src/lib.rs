@@ -79,6 +79,11 @@ impl ApkReport {
     pub fn has_launchable_activity(&self) -> bool {
         !self.launchable_activities.is_empty()
     }
+
+    /// Jumlah pustaka native yang dideklarasikan.
+    pub fn native_lib_count(&self) -> usize {
+        self.native_libraries.len()
+    }
 }
 
 #[derive(Serialize, Clone)]
