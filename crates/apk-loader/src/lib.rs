@@ -69,6 +69,18 @@ pub struct ApkReport {
     pub dex_entries: Vec<DexEntry>,
 }
 
+impl ApkReport {
+    /// Jumlah entri DEX pada APK.
+    pub fn dex_count(&self) -> usize {
+        self.dex_entries.len()
+    }
+
+    /// Apakah APK memiliki setidaknya satu activity yang dapat diluncurkan.
+    pub fn has_launchable_activity(&self) -> bool {
+        !self.launchable_activities.is_empty()
+    }
+}
+
 #[derive(Serialize, Clone)]
 pub struct DexEntry {
     pub name: String,
