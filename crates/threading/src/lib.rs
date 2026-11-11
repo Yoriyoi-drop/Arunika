@@ -194,6 +194,14 @@ impl ThreadManager {
         self.threads.len()
     }
 
+    /// Jumlah thread yang belum terminated.
+    pub fn active_count(&self) -> usize {
+        self.threads
+            .values()
+            .filter(|t| t.state != ThreadState::Terminated)
+            .count()
+    }
+
     pub fn apakah_kosong(&self) -> bool {
         self.threads.is_empty()
     }
@@ -437,6 +445,15 @@ mod tests {
         let id = m.buat_thread("worker".to_string());
         assert_eq!(m.find_by_name("worker").unwrap().id, id);
         assert!(m.find_by_name("tidak-ada").is_none());
+    }
+
+    #[test]
+    fn active_count_menghitung() {
+        let mut m = ThreadManager::baru();
+        let id = m.buat_thread("t".to_string());
+        assert_eq!(m.active_count(), 1);
+        m.akhiri(id).unwrap();
+        assert_eq!(m.active_count(), 0);
     }
 
     #[test]
