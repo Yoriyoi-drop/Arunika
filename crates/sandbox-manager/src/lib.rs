@@ -52,6 +52,37 @@ pub const MAX_APP_FILE_BYTES: usize = 8 * 1024 * 1024;
 /// Batas panjang nama berkas (batas nama berkas umum di Linux).
 pub const MAX_APP_FILE_NAME: usize = 255;
 
+/// Path relatif (multi-komponen) yang aman di dalam direktori aplikasi.
+///
+/// Setiap komponen harus normal (bukan `.`, `..`, kosong), tanpa pemisah
+/// absolut atau byte NUL. Berguna untuk sub-direktori di dalam data app.
+pub fn validate_relative_path(path: &str) -> Result<&str, SandboxError> {
+    if path.is_empty() {
+        return Err(SandboxError::PathEscape("path kosong".to_string()));
+    }
+    if path.len() > MAX_APP_FILE_NAME * 4 {
+        return Err(SandboxError::PathEscape(format!(
+            "path melebihi {} byte",
+            MAX_APP_FILE_NAME * 4
+        )));
+    }
+    if path.contains('\\') || path.contains('\0') {
+        return Err(SandboxError::PathEscape(path.to_string()));
+    }
+    if path.starts_with('/') {
+        return Err(SandboxError::PathEscape(path.to_string()));
+    }
+    for component in path.split('/') {
+        if component.is_empty() || component == "." || component == ".." {
+            return Err(SandboxError::PathEscape(path.to_string()));
+        }
+        if component.contains(['/', '\\', '\0']) {
+            return Err(SandboxError::PathEscape(path.to_string()));
+        }
+    }
+    Ok(path)
+}
+
 /// Nama berkas relatif yang aman di dalam direktori aplikasi.
 ///
 /// Hanya satu komponen nama biasa yang diterima: pemisah path, awalan
@@ -411,6 +442,7 @@ mod tests {
     use super::{
         AssetSource, AuditOutcome, ConfinedRoot, MAX_APP_FILE_NAME, MemoryAssetSource,
         PermissionPolicy, SandboxAudit, SandboxPolicy, validate_asset_name, validate_file_name,
+        validate_relative_path,
     };
 
     #[test]
@@ -598,5 +630,15 @@ mod tests {
         let json = serde_json::to_string(&audit).unwrap();
         assert!(json.contains("denied"));
         assert!(json.contains("rahasia.bin"));
+    }
+
+    #[test]
+    fn validate_relative_path_menerima_subdir_dan_menolak_escape() {
+        assert_eq!(validate_relative_path("a/b/c.txt").unwrap(), "a/b/c.txt");
+        assert!(validate_relative_path("a/../b").is_err());
+        assert!(validate_relative_path("/abs").is_err());
+        assert!(validate_relative_path("a//b").is_err());
+        assert!(validate_relative_path("a/./b").is_err());
+        assert!(validate_relative_path("").is_err());
     }
 }

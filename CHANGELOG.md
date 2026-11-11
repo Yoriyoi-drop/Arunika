@@ -19,6 +19,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
 ### Ditambahkan
 
+- `arunika-sandbox-manager`: `validate_relative_path` untuk path multi-komponen.
 - `arunika-graphics-engine`: `GraphicsEngine::draw_line` (Bresenham).
 - `arunika-activity-runtime`: `TaskStack::finish_activity` dan `contains`;
   transisi `Created -> Destroyed` diperbolehkan.
