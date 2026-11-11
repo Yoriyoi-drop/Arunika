@@ -224,6 +224,11 @@ impl Heap {
     pub fn is_empty(&self) -> bool {
         self.objects.is_empty()
     }
+
+    /// Apakah objek pada indeks tertentu adalah string.
+    pub fn is_string(&self, index: u32) -> bool {
+        matches!(self.get(index), Some(Object::String(_)))
+    }
 }
 
 #[cfg(test)]
@@ -285,5 +290,16 @@ mod tests {
             s.push_str(" dunia");
         }
         assert_eq!(heap.string(idx), Some("halo dunia"));
+    }
+
+    #[test]
+    fn is_string_mendeteksi() {
+        let mut heap = Heap::new();
+        let v = heap.alloc_string("halo");
+        let idx = v.as_ref().unwrap();
+        assert!(heap.is_string(idx));
+        let arr = heap.alloc_array("I", 2);
+        let aidx = arr.as_ref().unwrap();
+        assert!(!heap.is_string(aidx));
     }
 }
