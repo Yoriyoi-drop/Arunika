@@ -49,6 +49,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `arunika-compat-db`: `is_multidex_apk`.
 - `arunika-compat-db`: `requires_contacts_permission`.
 - `arunika-compat-db`: `requires_nfc_permission`.
+- `arunika-compat-db`: `requires_alarm_permission`.
 - `arunika-compat-db`: `requires_bluetooth_permission`.
 - `arunika-compat-db`: `requires_microphone_permission`.
 - `arunika-compat-db`: `requires_location_permission`.

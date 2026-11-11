@@ -111,6 +111,14 @@ pub fn requires_nfc_permission(permissions: &[String]) -> bool {
         .any(|p| p.contains("android.permission.NFC"))
 }
 
+/// Apakah APK meminta izin alarm (exact alarm).
+pub fn requires_alarm_permission(permissions: &[String]) -> bool {
+    permissions.iter().any(|p| {
+        p.contains("android.permission.SCHEDULE_EXACT_ALARM")
+            || p.contains("android.permission.USE_EXACT_ALARM")
+    })
+}
+
 /// Apakah APK meminta izin kontak.
 pub fn requires_contacts_permission(permissions: &[String]) -> bool {
     permissions.iter().any(|p| {
@@ -199,6 +207,7 @@ impl CompatibilityReport {
 #[cfg(test)]
 mod tests {
     use super::has_google_play_dependency;
+    use super::requires_alarm_permission;
     use super::requires_bluetooth_permission;
     use super::requires_camera_feature;
     use super::requires_camera_permission;
@@ -582,6 +591,14 @@ mod tests {
         assert!(requires_bluetooth_permission(&perms));
         let none: Vec<String> = vec![];
         assert!(!requires_bluetooth_permission(&none));
+    }
+
+    #[test]
+    fn detects_alarm_permission() {
+        let perms = vec!["android.permission.SCHEDULE_EXACT_ALARM".to_string()];
+        assert!(requires_alarm_permission(&perms));
+        let none: Vec<String> = vec![];
+        assert!(!requires_alarm_permission(&none));
     }
 
     #[test]
