@@ -19,6 +19,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
 ### Ditambahkan
 
+- `arunika-host-linux`: `CrashLogSink::count` dan `clear`.
 - `arunika-graphics-engine`: `GraphicsEngine::draw_point`.
 - `arunika-audio-manager`: `AudioManager::stop_all` dan `pause_all`.
 - `arunika-apk-loader`: `ApkReport::dex_count` dan `has_launchable_activity`.

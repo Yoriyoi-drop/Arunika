@@ -793,6 +793,23 @@ impl CrashLogSink {
             ))),
         }
     }
+
+    /// Jumlah baris crash log yang tersimpan.
+    pub fn count(&self) -> Result<usize, HostLinuxError> {
+        Ok(self.entries()?.len())
+    }
+
+    /// Hapus berkas crash log, bila ada.
+    pub fn clear(&self) -> Result<(), HostLinuxError> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(HostLinuxError::StorageNotReady(format!(
+                "{}: {error}",
+                self.path.display()
+            ))),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1068,6 +1085,11 @@ mod crash_log_tests {
             .unwrap();
         sink.record(reporter.get(id2).unwrap()).unwrap();
         assert_eq!(sink.entries().unwrap().len(), 2);
+
+        assert_eq!(sink.count().unwrap(), 2);
+        sink.clear().unwrap();
+        assert_eq!(sink.count().unwrap(), 0);
+        assert!(sink.entries().unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
