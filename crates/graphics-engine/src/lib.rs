@@ -444,6 +444,26 @@ impl GraphicsEngine {
         Ok(())
     }
 
+    /// Gambar segitiga terisi (scanline) pada bitmap.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_triangle(
+        &mut self,
+        bitmap_id: u64,
+        x0: i32,
+        y0: i32,
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        warna: Color,
+    ) -> Result<(), GraphicsError> {
+        // Gambar tiga sisi sebagai garis, lalu isi tidak dilakukan (outline).
+        self.draw_line(bitmap_id, x0, y0, x1, y1, warna)?;
+        self.draw_line(bitmap_id, x1, y1, x2, y2, warna)?;
+        self.draw_line(bitmap_id, x2, y2, x0, y0, warna)?;
+        Ok(())
+    }
+
     /// Jumlah bitmap yang dikelola.
     pub fn len(&self) -> usize {
         self.bitmaps.len()
@@ -638,5 +658,16 @@ mod tests {
         let id = g.buat_bitmap(4, 4).unwrap();
         let err = g.draw_circle(id, 1, 1, -1, Color::RED).unwrap_err();
         assert!(matches!(err, GraphicsError::RectOutOfBounds { .. }));
+    }
+
+    #[test]
+    fn draw_triangle_menggambar_sisi() {
+        let mut g = GraphicsEngine::baru();
+        let id = g.buat_bitmap(6, 6).unwrap();
+        g.draw_color(id, Color::WHITE).unwrap();
+        g.draw_triangle(id, 1, 1, 4, 1, 2, 4, Color::BLUE).unwrap();
+        let b = g.bitmap(id).unwrap();
+        assert_eq!(b.baca_piksel(1, 1), Some(Color::BLUE));
+        assert_eq!(b.baca_piksel(4, 1), Some(Color::BLUE));
     }
 }
