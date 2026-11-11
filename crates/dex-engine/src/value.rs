@@ -148,6 +148,11 @@ impl Heap {
         Value::Ref(index)
     }
 
+    /// Alokasi string dan kembalikan referensi Value.
+    pub fn alloc_string(&mut self, value: impl Into<String>) -> Value {
+        self.alloc(Object::String(value.into()))
+    }
+
     pub fn get(&self, index: u32) -> Option<&Object> {
         self.objects.get(index as usize)
     }
@@ -245,5 +250,13 @@ mod tests {
         let arr = heap.alloc_array("I", 4);
         let idx = arr.as_ref().unwrap();
         assert_eq!(heap.array_len(idx), Some(4));
+    }
+
+    #[test]
+    fn alloc_string_mengembalikan_string() {
+        let mut heap = Heap::new();
+        let v = heap.alloc_string("halo");
+        let idx = v.as_ref().unwrap();
+        assert_eq!(heap.string(idx), Some("halo"));
     }
 }
