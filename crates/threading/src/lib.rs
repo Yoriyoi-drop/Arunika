@@ -135,6 +135,10 @@ impl ThreadManager {
         self.threads.get(&id)
     }
 
+    pub fn thread_mut(&mut self, id: u64) -> Option<&mut Thread> {
+        self.threads.get_mut(&id)
+    }
+
     /// Mulai thread (New -> Runnable).
     pub fn mulai(&mut self, id: u64) -> Result<(), ThreadError> {
         let thread = self.threads.get_mut(&id).ok_or(ThreadError::NotFound(id))?;
@@ -233,6 +237,10 @@ impl<T> Mutex<T> {
 
     pub fn nilai(&self) -> Option<&T> {
         self.nilai.as_ref()
+    }
+
+    pub fn nilai_mut(&mut self) -> Option<&mut T> {
+        self.nilai.as_mut()
     }
 }
 
@@ -381,5 +389,20 @@ mod tests {
             ThreadState::Terminated,
             ThreadState::Runnable
         ));
+    }
+
+    #[test]
+    fn thread_mut_dan_mutex_nilai_mut() {
+        let mut m = ThreadManager::baru();
+        let id = m.buat_thread("t".to_string());
+        let t = m.thread_mut(id).unwrap();
+        t.nama = "diubah".to_string();
+        assert_eq!(m.thread(id).unwrap().nama, "diubah");
+
+        let mut mx = Mutex::baru(5i32);
+        mx.kunci().unwrap();
+        *mx.nilai_mut().unwrap() = 9;
+        assert_eq!(mx.nilai(), Some(&9));
+        mx.lepas_kunci().unwrap();
     }
 }
