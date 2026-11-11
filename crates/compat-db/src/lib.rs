@@ -104,6 +104,13 @@ pub fn requires_bluetooth_permission(permissions: &[String]) -> bool {
     })
 }
 
+/// Apakah APK meminta izin NFC.
+pub fn requires_nfc_permission(permissions: &[String]) -> bool {
+    permissions
+        .iter()
+        .any(|p| p.contains("android.permission.NFC"))
+}
+
 impl CompatibilityReport {
     pub fn from_apk(report: &ApkReport) -> Self {
         let mut framework = FrameworkCoverageModel::empty();
@@ -184,6 +191,7 @@ impl CompatibilityReport {
 mod tests {
     use super::has_google_play_dependency;
     use super::requires_bluetooth_permission;
+    use super::requires_nfc_permission;
     use super::requires_camera_feature;
     use super::requires_camera_permission;
     use super::requires_internet_permission;
@@ -564,6 +572,14 @@ mod tests {
         assert!(requires_bluetooth_permission(&perms));
         let none: Vec<String> = vec![];
         assert!(!requires_bluetooth_permission(&none));
+    }
+
+    #[test]
+    fn detects_nfc_permission() {
+        let perms = vec!["android.permission.NFC".to_string()];
+        assert!(requires_nfc_permission(&perms));
+        let none: Vec<String> = vec![];
+        assert!(!requires_nfc_permission(&none));
     }
 
     #[test]
