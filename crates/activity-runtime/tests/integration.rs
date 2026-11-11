@@ -36,9 +36,6 @@ fn transisi_lifecycle_normal_boleh() {
 fn transisi_lifecycle_tidak_valid_ditolak() {
     let comp = ComponentName::new("com.contoh", "MainActivity");
     let mut a = ActivityRecord::new(1, comp, "task-1");
-    // Created tidak bisa langsung ke Destroyed.
-    let err = a.transition_to(ActivityState::Destroyed).unwrap_err();
-    assert!(matches!(err, ActivityError::InvalidTransition { .. }));
     // Setelah Destroyed tidak ada transisi keluar.
     a.transition_to(ActivityState::Started).unwrap();
     a.transition_to(ActivityState::Resumed).unwrap();

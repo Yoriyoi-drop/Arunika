@@ -19,6 +19,8 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
 ### Ditambahkan
 
+- `arunika-activity-runtime`: `TaskStack::finish_activity` dan `contains`;
+  transisi `Created -> Destroyed` diperbolehkan.
 - `arunika-audio-manager`: trait `AudioBackend` (host contract).
 - `arunika-host-linux`: `NullAudioBackend`/`CommandAudioBackend` mengimplementasikan
   `AudioBackend` domain.

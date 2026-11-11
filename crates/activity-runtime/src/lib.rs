@@ -39,8 +39,8 @@ impl ActivityState {
         match (from, to) {
             // Tidak ada transisi keluar dari Destroyed.
             (Destroyed, _) => false,
-            // Created hanya dapat melanjutkan ke Started.
-            (Created, Started) => true,
+            // Created hanya dapat melanjutkan ke Started atau dihancurkan.
+            (Created, Started) | (Created, Destroyed) => true,
             // Started dapat kembali ke Created atau melanjutkan ke Resumed.
             (Started, Created) | (Started, Resumed) => true,
             // Resumed dapat turun ke Paused atau kembali ke Started.
@@ -282,6 +282,22 @@ impl TaskStack {
         self.activities.pop()
     }
 
+    /// Akhiri aktivitas dengan id tertentu, transisi ke Destroyed, dan
+    /// keluarkan dari task. Mengembalikan `None` bila id tidak ada.
+    pub fn finish_activity(&mut self, id: u64) -> Option<ActivityRecord> {
+        let pos = self.activities.iter().position(|a| a.id == id)?;
+        // Transisi ke Destroyed sebelum dihapus, bila masih memungkinkan.
+        if let Some(rec) = self.activities.get_mut(pos) {
+            let _ = rec.transition_to(ActivityState::Destroyed);
+        }
+        Some(self.activities.remove(pos))
+    }
+
+    /// Jumlah aktivitas dengan id tertentu dalam task.
+    pub fn contains(&self, id: u64) -> bool {
+        self.activities.iter().any(|a| a.id == id)
+    }
+
     /// Cari aktivitas berdasarkan ID.
     pub fn find(&self, id: u64) -> Option<&ActivityRecord> {
         self.activities.iter().find(|a| a.id == id)
@@ -323,11 +339,6 @@ mod tests {
 
     #[test]
     fn activity_state_transisi_tidak_valid_ditolak() {
-        // Created tidak boleh langsung ke Destroyed.
-        assert!(!ActivityState::may_transition(
-            ActivityState::Created,
-            ActivityState::Destroyed
-        ));
         // Destroyed tidak boleh bertransisi ke mana pun.
         assert!(!ActivityState::may_transition(
             ActivityState::Destroyed,
@@ -477,5 +488,20 @@ mod tests {
 
         // Intent kosong -> None.
         assert!(resolver.resolve(&Intent::new()).is_none());
+    }
+
+    #[test]
+    fn task_stack_finish_activity_menghapus_dan_menghancurkan() {
+        let mut stack = TaskStack::new();
+        let cn = ComponentName::new("com.contoh", "Act");
+        let id = stack.start_activity(cn, Intent::new(), "task1");
+        assert!(stack.contains(id));
+        assert_eq!(stack.len(), 1);
+        let removed = stack.finish_activity(id).expect("aktivitas harus ada");
+        assert_eq!(removed.id, id);
+        assert_eq!(removed.state, ActivityState::Destroyed);
+        assert!(!stack.contains(id));
+        assert!(stack.is_empty());
+        assert!(stack.finish_activity(999).is_none());
     }
 }
