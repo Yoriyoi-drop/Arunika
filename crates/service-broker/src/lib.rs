@@ -204,6 +204,11 @@ impl ClipboardManager {
         self.max_history
     }
 
+    /// Ubah batas riwayat.
+    pub fn set_max_history(&mut self, max_history: usize) {
+        self.max_history = max_history;
+    }
+
     /// Semua item riwayat, dari terbaru ke terlama.
     pub fn history(&self) -> &[ClipData] {
         &self.history
@@ -256,6 +261,14 @@ mod tests {
         cb.set_primary_clip(ClipData::html("<b>x</b>".to_string()))
             .unwrap();
         assert!(!cb.primary_has_text());
+    }
+
+    #[test]
+    fn set_max_history_mengubah() {
+        let mut cb = ClipboardManager::new();
+        assert_eq!(cb.max_history(), 0);
+        cb.set_max_history(5);
+        assert_eq!(cb.max_history(), 5);
     }
 
     #[test]
