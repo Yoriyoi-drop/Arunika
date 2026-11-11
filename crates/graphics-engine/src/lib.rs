@@ -360,6 +360,57 @@ impl GraphicsEngine {
         Ok(())
     }
 
+    /// Gambar outline persegi panjang pada bitmap.
+    pub fn draw_rect_outline(
+        &mut self,
+        bitmap_id: u64,
+        kiri: i32,
+        atas: i32,
+        kanan: i32,
+        bawah: i32,
+        warna: Color,
+    ) -> Result<(), GraphicsError> {
+        let bitmap = self
+            .bitmap_mut(bitmap_id)
+            .ok_or(GraphicsError::BitmapNotFound(bitmap_id))?;
+        let lebar = bitmap.lebar as i32;
+        let tinggi = bitmap.tinggi as i32;
+        if kiri < 0 || atas < 0 || kanan > lebar || bawah > tinggi || kiri >= kanan || atas >= bawah
+        {
+            return Err(GraphicsError::RectOutOfBounds {
+                kiri,
+                atas,
+                kanan,
+                bawah,
+            });
+        }
+        for x in kiri..kanan {
+            let i_top = (atas as usize * lebar as usize + x as usize) * 4;
+            bitmap.piksel[i_top] = warna.r;
+            bitmap.piksel[i_top + 1] = warna.g;
+            bitmap.piksel[i_top + 2] = warna.b;
+            bitmap.piksel[i_top + 3] = warna.a;
+            let i_bot = ((bawah - 1) as usize * lebar as usize + x as usize) * 4;
+            bitmap.piksel[i_bot] = warna.r;
+            bitmap.piksel[i_bot + 1] = warna.g;
+            bitmap.piksel[i_bot + 2] = warna.b;
+            bitmap.piksel[i_bot + 3] = warna.a;
+        }
+        for y in atas..bawah {
+            let i_left = (y as usize * lebar as usize + kiri as usize) * 4;
+            bitmap.piksel[i_left] = warna.r;
+            bitmap.piksel[i_left + 1] = warna.g;
+            bitmap.piksel[i_left + 2] = warna.b;
+            bitmap.piksel[i_left + 3] = warna.a;
+            let i_right = (y as usize * lebar as usize + (kanan - 1) as usize) * 4;
+            bitmap.piksel[i_right] = warna.r;
+            bitmap.piksel[i_right + 1] = warna.g;
+            bitmap.piksel[i_right + 2] = warna.b;
+            bitmap.piksel[i_right + 3] = warna.a;
+        }
+        Ok(())
+    }
+
     /// Gambar titik (satu piksel) pada bitmap.
     pub fn draw_point(
         &mut self,
@@ -669,5 +720,16 @@ mod tests {
         let b = g.bitmap(id).unwrap();
         assert_eq!(b.baca_piksel(1, 1), Some(Color::BLUE));
         assert_eq!(b.baca_piksel(4, 1), Some(Color::BLUE));
+    }
+
+    #[test]
+    fn draw_rect_outline_mengisi_tepi() {
+        let mut g = GraphicsEngine::baru();
+        let id = g.buat_bitmap(6, 6).unwrap();
+        g.draw_color(id, Color::WHITE).unwrap();
+        g.draw_rect_outline(id, 1, 1, 5, 5, Color::RED).unwrap();
+        let b = g.bitmap(id).unwrap();
+        assert_eq!(b.baca_piksel(1, 1), Some(Color::RED));
+        assert_eq!(b.baca_piksel(2, 2), Some(Color::WHITE));
     }
 }
