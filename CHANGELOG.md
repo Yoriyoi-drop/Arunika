@@ -19,6 +19,9 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
 ### Ditambahkan
 
+- `arunika-host-linux`: kontrak `AudioBackend` beserta `NullAudioBackend` dan
+  `CommandAudioBackend` (pw-play/paplay/aplay), irisan pertama integrasi audio
+  host Linux.
 - `arunika-host-linux`: kontrak `ClipboardBackend` beserta `InMemoryClipboard`
   dan `SystemClipboard` (Wayland/X11 via wl-copy/xclip/xsel), irisan pertama
   integrasi clipboard host Linux.

@@ -1130,3 +1130,78 @@ mod clipboard_host_tests {
         let _ = cb.get_text();
     }
 }
+
+/// Kontrak backend audio host Linux.
+pub trait AudioBackend {
+    fn play(&mut self, source: &str) -> Result<(), HostLinuxError>;
+    fn stop(&mut self) -> Result<(), HostLinuxError>;
+}
+
+/// Backend audio null (mencatat operasi, tanpa suara) untuk pengujian dan fallback.
+#[derive(Debug, Clone, Default)]
+pub struct NullAudioBackend {
+    pub played: Vec<String>,
+    pub stopped: usize,
+}
+
+impl NullAudioBackend {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl AudioBackend for NullAudioBackend {
+    fn play(&mut self, source: &str) -> Result<(), HostLinuxError> {
+        self.played.push(source.to_owned());
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<(), HostLinuxError> {
+        self.stopped += 1;
+        Ok(())
+    }
+}
+
+/// Backend audio sistem Linux via utilitas host (pw-play/aplay), best-effort.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CommandAudioBackend;
+
+impl AudioBackend for CommandAudioBackend {
+    fn play(&mut self, source: &str) -> Result<(), HostLinuxError> {
+        for prog in ["pw-play", "paplay", "aplay"] {
+            if std::process::Command::new(prog).arg(source).spawn().is_ok() {
+                return Ok(());
+            }
+        }
+        Err(HostLinuxError::AudioNotReady(
+            "tidak ada utilitas audio sistem".into(),
+        ))
+    }
+
+    fn stop(&mut self) -> Result<(), HostLinuxError> {
+        // Penghentian proses audio nyata ditangani oleh utilitas host;
+        // di sini tidak ada proses yang dilacak.
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod audio_host_tests {
+    use super::{AudioBackend, CommandAudioBackend, NullAudioBackend};
+
+    #[test]
+    fn null_audio_backend_mencatat_operasi() {
+        let mut b = NullAudioBackend::new();
+        b.play("music.mp3").unwrap();
+        b.play("sfx.wav").unwrap();
+        b.stop().unwrap();
+        assert_eq!(b.played, vec!["music.mp3", "sfx.wav"]);
+        assert_eq!(b.stopped, 1);
+    }
+
+    #[test]
+    fn command_audio_backend_struct_dapat_dibuat() {
+        let b = CommandAudioBackend;
+        let _ = b;
+    }
+}
