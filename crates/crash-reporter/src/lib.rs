@@ -203,6 +203,11 @@ impl CrashReporter {
         self.reports.last().map(|r| r.crash_type)
     }
 
+    /// Apakah ada laporan dengan jenis crash tertentu.
+    pub fn has_type(&self, crash_type: CrashType) -> bool {
+        self.reports.iter().any(|r| r.crash_type == crash_type)
+    }
+
     /// Hapus semua laporan.
     pub fn clear(&mut self) {
         self.reports.clear();
@@ -297,6 +302,15 @@ mod tests {
         assert!(r.latest_type().is_none());
         r.report(CrashType::OutOfMemory, "oom".to_string()).unwrap();
         assert_eq!(r.latest_type(), Some(CrashType::OutOfMemory));
+    }
+
+    #[test]
+    fn has_type_mendeteksi() {
+        let mut r = CrashReporter::new();
+        assert!(!r.has_type(CrashType::Panic));
+        r.report(CrashType::Panic, "boom".to_string()).unwrap();
+        assert!(r.has_type(CrashType::Panic));
+        assert!(!r.has_type(CrashType::OutOfMemory));
     }
 
     #[test]
