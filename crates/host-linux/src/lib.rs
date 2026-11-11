@@ -825,6 +825,12 @@ impl CrashLogSink {
             ))),
         }
     }
+
+    /// Baris crash log terakhir, bila ada.
+    pub fn latest_entry(&self) -> Result<Option<String>, HostLinuxError> {
+        let entries = self.entries()?;
+        Ok(entries.into_iter().last())
+    }
 }
 
 #[cfg(test)]
@@ -1127,6 +1133,20 @@ mod crash_log_tests {
         assert_eq!(sink.count().unwrap(), 0);
         assert!(sink.entries().unwrap().is_empty());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crash_log_sink_latest_entry() {
+        let dir = std::env::temp_dir().join(format!("arunika-crashlog2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("crash.log");
+        let sink = CrashLogSink::new(&path);
+        assert!(sink.latest_entry().unwrap().is_none());
+        let mut reporter = CrashReporter::new();
+        let id = reporter.report(CrashType::Panic, "boom".to_string()).unwrap();
+        sink.record(reporter.get(id).unwrap()).unwrap();
+        assert!(sink.latest_entry().unwrap().unwrap().contains("boom"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
