@@ -111,6 +111,15 @@ pub fn requires_nfc_permission(permissions: &[String]) -> bool {
         .any(|p| p.contains("android.permission.NFC"))
 }
 
+/// Apakah APK meminta izin kontak.
+pub fn requires_contacts_permission(permissions: &[String]) -> bool {
+    permissions.iter().any(|p| {
+        p.contains("android.permission.READ_CONTACTS")
+            || p.contains("android.permission.WRITE_CONTACTS")
+            || p.contains("android.permission.GET_ACCOUNTS")
+    })
+}
+
 impl CompatibilityReport {
     pub fn from_apk(report: &ApkReport) -> Self {
         let mut framework = FrameworkCoverageModel::empty();
@@ -196,6 +205,7 @@ mod tests {
     use super::requires_internet_permission;
     use super::requires_location_permission;
     use super::requires_microphone_permission;
+    use super::requires_contacts_permission;
     use super::requires_nfc_permission;
     use super::requires_storage_permission;
 
@@ -580,6 +590,14 @@ mod tests {
         assert!(requires_nfc_permission(&perms));
         let none: Vec<String> = vec![];
         assert!(!requires_nfc_permission(&none));
+    }
+
+    #[test]
+    fn detects_contacts_permission() {
+        let perms = vec!["android.permission.READ_CONTACTS".to_string()];
+        assert!(requires_contacts_permission(&perms));
+        let none: Vec<String> = vec![];
+        assert!(!requires_contacts_permission(&none));
     }
 
     #[test]
