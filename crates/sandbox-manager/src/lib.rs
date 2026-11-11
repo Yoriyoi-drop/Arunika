@@ -168,6 +168,11 @@ impl ConfinedRoot {
         }
         Ok(path)
     }
+
+    /// Apakah berkas dengan nama aman ada di root.
+    pub fn exists(&self, name: &str) -> bool {
+        self.resolve(name).map(|p| p.exists()).unwrap_or(false)
+    }
 }
 
 /// Operasi berkas terbatas yang boleh dilakukan runtime atas nama aplikasi.
@@ -544,6 +549,19 @@ mod tests {
             std::path::Path::new("/tmp/arunika-uji/data.bin")
         );
         assert!(root.resolve("../luar.bin").is_err());
+    }
+
+    #[test]
+    fn confined_root_exists() {
+        let dir = std::env::temp_dir().join(format!("arunika-root-exists-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("data.bin"), b"x").unwrap();
+        let root = ConfinedRoot::new(&dir);
+        assert!(root.exists("data.bin"));
+        assert!(!root.exists("tidak-ada.bin"));
+        assert!(!root.exists("../luar.bin"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

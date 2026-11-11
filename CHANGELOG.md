@@ -76,6 +76,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `arunika-sandbox-manager`: `SandboxAudit::allowed_count`.
 - `arunika-sandbox-manager`: `PermissionPolicy::revoke_all`.
 - `arunika-sandbox-manager`: `PermissionPolicy::len` dan `is_empty`.
+- `arunika-sandbox-manager`: `ConfinedRoot::exists`.
 - `arunika-sandbox-manager`: `validate_package_name`.
 - `arunika-sandbox-manager`: `validate_relative_path` untuk path multi-komponen.
 - `arunika-graphics-engine`: `GraphicsEngine::draw_line` (Bresenham).
