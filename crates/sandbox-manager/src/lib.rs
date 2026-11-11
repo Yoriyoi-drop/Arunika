@@ -235,6 +235,13 @@ impl PermissionPolicy {
         self.granted.insert(permission.into());
     }
 
+    /// Berikan semua izin dari daftar.
+    pub fn grant_all<I: IntoIterator<Item = String>>(&mut self, permissions: I) {
+        for p in permissions {
+            self.granted.insert(p);
+        }
+    }
+
     pub fn revoke(&mut self, permission: &str) {
         self.granted.remove(permission);
     }
@@ -652,6 +659,15 @@ mod tests {
             policy.granted(),
             vec!["android.permission.INTERNET".to_string()]
         );
+    }
+
+    #[test]
+    fn grant_all_menambahkan() {
+        let mut policy = PermissionPolicy::from_permissions(&[]);
+        policy.grant_all(vec!["android.permission.INTERNET".to_string(), "android.permission.CAMERA".to_string()]);
+        assert!(policy.is_granted("android.permission.INTERNET"));
+        assert!(policy.is_granted("android.permission.CAMERA"));
+        assert_eq!(policy.len(), 2);
     }
 
     #[test]
