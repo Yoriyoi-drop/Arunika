@@ -89,6 +89,11 @@ impl ApkReport {
     pub fn permission_count(&self) -> usize {
         self.permissions.len()
     }
+
+    /// Jumlah activity yang dideklarasikan.
+    pub fn activity_count(&self) -> usize {
+        self.activities.len()
+    }
 }
 
 #[derive(Serialize, Clone)]
