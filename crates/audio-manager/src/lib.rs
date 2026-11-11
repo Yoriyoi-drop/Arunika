@@ -224,6 +224,14 @@ impl AudioManager {
             .count()
     }
 
+    /// Jumlah track yang sedang Stopped.
+    pub fn stopped_count(&self) -> usize {
+        self.tracks
+            .values()
+            .filter(|t| t.state == AudioState::Stopped)
+            .count()
+    }
+
     /// Hapus track berdasarkan ID. Mengembalikan true bila ada.
     pub fn remove(&mut self, id: u64) -> bool {
         self.tracks.remove(&id).is_some()
@@ -436,5 +444,14 @@ mod tests {
         assert_eq!(a.paused_count(), 0);
         a.pause(i0).unwrap();
         assert_eq!(a.paused_count(), 1);
+    }
+
+    #[test]
+    fn stopped_count_menghitung() {
+        let mut a = AudioManager::new();
+        let i0 = a.load("a.mp3");
+        a.play(i0).unwrap();
+        a.stop(i0).unwrap();
+        assert_eq!(a.stopped_count(), 1);
     }
 }
