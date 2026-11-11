@@ -553,6 +553,11 @@ impl GraphicsEngine {
         Ok(())
     }
 
+    /// Apakah bitmap dengan id tertentu dikelola.
+    pub fn has_bitmap(&self, bitmap_id: u64) -> bool {
+        self.bitmaps.contains_key(&bitmap_id)
+    }
+
     /// Jumlah bitmap yang dikelola.
     pub fn len(&self) -> usize {
         self.bitmaps.len()
@@ -769,6 +774,14 @@ mod tests {
         let b = g.bitmap(id).unwrap();
         assert_eq!(b.baca_piksel(3, 3), Some(Color::GREEN));
         assert_eq!(b.baca_piksel(0, 0), Some(Color::WHITE));
+    }
+
+    #[test]
+    fn has_bitmap_mendeteksi() {
+        let mut g = GraphicsEngine::baru();
+        assert!(!g.has_bitmap(1));
+        let id = g.buat_bitmap(4, 4).unwrap();
+        assert!(g.has_bitmap(id));
     }
 
     #[test]
