@@ -213,6 +213,13 @@ impl CrashReporter {
         self.reports.clear();
     }
 
+    /// Hapus laporan dengan id tertentu. Mengembalikan true bila ada.
+    pub fn remove(&mut self, id: u64) -> bool {
+        let before = self.reports.len();
+        self.reports.retain(|r| r.id != id);
+        self.reports.len() != before
+    }
+
     /// Batas maksimal laporan.
     pub fn max_reports(&self) -> usize {
         self.max_reports
@@ -294,6 +301,15 @@ mod tests {
         r.clear();
         assert!(r.is_empty());
         assert!(r.latest().is_none());
+    }
+
+    #[test]
+    fn remove_menghapus_laporan() {
+        let mut r = CrashReporter::new();
+        let id = r.report(CrashType::Panic, "boom".to_string()).unwrap();
+        assert!(r.remove(id));
+        assert!(!r.remove(id));
+        assert!(r.is_empty());
     }
 
     #[test]
