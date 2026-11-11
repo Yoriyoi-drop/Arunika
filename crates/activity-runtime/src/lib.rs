@@ -226,6 +226,11 @@ impl IntentResolver {
         self.registrations.get(action)?.first().cloned()
     }
 
+    /// Daftar action yang terdaftar.
+    pub fn actions(&self) -> Vec<String> {
+        self.registrations.keys().cloned().collect()
+    }
+
     /// Semua komponen yang terdaftar untuk action tertentu.
     pub fn candidates(&self, action: &str) -> &[ComponentName] {
         self.registrations
@@ -641,6 +646,14 @@ mod tests {
         am.register_component("android.intent.action.VIEW", target.clone());
         let intent = Intent::with_action("android.intent.action.VIEW");
         assert_eq!(am.resolver().resolve(&intent), Some(target));
+    }
+
+    #[test]
+    fn intent_resolver_actions() {
+        let mut r = IntentResolver::new();
+        assert!(r.actions().is_empty());
+        r.register("android.intent.action.VIEW", ComponentName::new("p", "A"));
+        assert_eq!(r.actions(), vec!["android.intent.action.VIEW".to_string()]);
     }
 
     #[test]
