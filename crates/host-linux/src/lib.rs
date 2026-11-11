@@ -609,6 +609,25 @@ impl MinifbWindow {
         self.window.is_open()
     }
 
+    /// Kunci yang sedang ditekan pada jendela host (polling).
+    ///
+    /// Mengembalikan daftar tombol yang aktif saat ini menurut minifb.
+    /// Pemetaan ke kode tombol Android dilakukan oleh pemanggil (CLI/framework)
+    /// agar kontrak host tetap netral terhadap detail input Android.
+    pub fn keys_pressed(&self) -> Vec<minifb::Key> {
+        self.window.get_keys()
+    }
+
+    /// Posisi kursor mouse terakhir pada jendela host, bila tersedia.
+    pub fn mouse_position(&self) -> Option<(f32, f32)> {
+        self.window.get_mouse_pos(minifb::MouseMode::Clamp)
+    }
+
+    /// Apakah tombol mouse kiri sedang ditekan.
+    pub fn mouse_down(&self) -> bool {
+        self.window.get_mouse_down(minifb::MouseButton::Left)
+    }
+
     pub fn present(
         &mut self,
         bitmap: &arunika_graphics_engine::Bitmap,
@@ -894,5 +913,20 @@ mod host_window_tests {
         let mut bitmap = Bitmap::baru(9, 4, 2).expect("bitmap valid");
         bitmap.piksel[0] = 255;
         window.present(&bitmap).expect("present harus berhasil");
+    }
+
+    #[test]
+    fn minifb_window_mengekspos_input_host() {
+        let window = MinifbWindow::new("Arunika Input Test", 4, 2).expect("jendela harus dibuat");
+        // Tanpa interaksi pengguna, tidak ada tombol yang ditekan.
+        assert!(window.keys_pressed().is_empty());
+        // Posisi mouse selalu tersedia (Clamp), berupa koordinat valid.
+        let pos = window.mouse_position();
+        assert!(pos.is_some());
+        let (x, y) = pos.unwrap();
+        assert!(x >= 0.0 && y >= 0.0);
+        // Tanpa klik, tombol mouse kiri tidak ditekan.
+        assert!(!window.mouse_down());
+        assert!(window.is_open());
     }
 }

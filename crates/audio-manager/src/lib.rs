@@ -148,7 +148,7 @@ impl AudioManager {
 
     /// Atur volume track (0.0..=1.0).
     pub fn set_volume(&mut self, id: u64, volume: f32) -> Result<(), AudioError> {
-        if volume < MIN_VOLUME || volume > MAX_VOLUME {
+        if !(MIN_VOLUME..=MAX_VOLUME).contains(&volume) {
             return Err(AudioError::InvalidVolume(volume));
         }
         let track = self.tracks.get_mut(&id).ok_or(AudioError::NotFound(id))?;
@@ -158,7 +158,7 @@ impl AudioManager {
 
     /// Atur volume global utama (0.0..=1.0).
     pub fn set_master_volume(&mut self, volume: f32) -> Result<(), AudioError> {
-        if volume < MIN_VOLUME || volume > MAX_VOLUME {
+        if !(MIN_VOLUME..=MAX_VOLUME).contains(&volume) {
             return Err(AudioError::InvalidVolume(volume));
         }
         self.master_volume = volume;

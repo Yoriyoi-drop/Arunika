@@ -19,6 +19,9 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
 ### Ditambahkan
 
+- Host Linux: `MinifbWindow` kini mengekspos polling input host (`keys_pressed`,
+  `mouse_position`, `mouse_down`) agar peristiwa keyboard/mouse dapat diteruskan
+  ke runtime aplikasi; satu langkah menuju input pengguna nyata pada jendela host.
 - Aset APK: `Context.getAssets()` dan `AssetManager` (`open`, `open(String,I)`,
   `list`, `getLocales`, `close`) membaca entri `assets/` langsung dari arsip
   lewat kontrak baru `AssetSource`. Aset yang tidak ada dilaporkan sebagai

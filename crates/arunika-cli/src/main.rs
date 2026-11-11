@@ -2,7 +2,6 @@ use arunika_apk_loader::{ApkReport, inspect_apk};
 use arunika_compat_db::CompatibilityReport;
 use arunika_crash_reporter::CrashType;
 use arunika_dex_engine::{DexEngine, DexError, DexFile, DexInspection, Value};
-use arunika_graphics_engine::{Backend, GpuVendor, RendererSelection};
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
@@ -206,8 +205,6 @@ struct RunRequest {
     present: bool,
     /// Durasi presentasi host dalam milidetik.
     present_ms: u64,
-    /// Backend presentasi yang dipilih: auto, wgpu, cuda, atau cpu.
-    renderer: String,
 }
 
 /// Nilai argumen yang sudah diketik sesuai parameter method.
@@ -257,7 +254,6 @@ fn parse_run_args(
     let mut snapshot: Option<String> = None;
     let mut present = false;
     let mut present_ms: u64 = 250;
-    let mut renderer: Option<String> = None;
     let mut path: Option<String> = None;
 
     while let Some(arg) = args.next() {
@@ -283,17 +279,6 @@ fn parse_run_args(
                     .parse::<u64>()
                     .map_err(|_| bad_usage("Durasi presentasi tidak valid."))?;
             }
-            "--renderer" => {
-                let raw = next_value(&mut args, "--renderer")?;
-                match raw.as_str() {
-                    "auto" | "wgpu" | "cuda" | "cpu" => renderer = Some(raw),
-                    other => {
-                        return Err(bad_usage(&format!(
-                            "Backend renderer tidak dikenal: {other}"
-                        )));
-                    }
-                }
-            }
             other if other.starts_with("--") => {
                 return Err(bad_usage(&format!("Opsi tidak dikenal: {other}")));
             }
@@ -316,7 +301,6 @@ fn parse_run_args(
         snapshot,
         present,
         present_ms,
-        renderer: renderer.unwrap_or_else(|| "auto".to_string()),
     })
 }
 
@@ -875,46 +859,6 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
     // Arc dengan engine.
     let window = resolver.window_state();
 
-    // Pilih backend presentasi menurut --renderer (default auto: deteksi GPU,
-    // prioritas wgpu pada AMD, cuda pada NVIDIA, cpu sebagai akhir). Present
-    // frame offscreen pertama ke backend terpilih (wgpu upload tekstur ke GPU
-    // atau cpu simpan memori); tampilan layar nyata tetap melalui minifb bila
-    // --present diberikan.
-    let mut renderer_backend = match request.renderer.as_str() {
-        "auto" => arunika_host_linux::RendererBackend::pilih_terbaik(),
-        other => {
-            let renderer = arunika_host_linux::pilih_backend(other);
-            let backend = match other {
-                "wgpu" => Backend::Wgpu,
-                "cuda" => Backend::Cuda,
-                "cpu" => Backend::Cpu,
-                _ => unreachable!(),
-            };
-            arunika_host_linux::RendererBackend {
-                selection: RendererSelection {
-                    vendor: GpuVendor::Unknown,
-                    prioritas: vec![backend],
-                    terpilih: if renderer.is_some() {
-                        Some(backend)
-                    } else {
-                        None
-                    },
-                },
-                renderer,
-            }
-        }
-    };
-    let renderer_used = renderer_backend
-        .renderer
-        .as_ref()
-        .map(|r| r.nama().to_string())
-        .unwrap_or_else(|| "tidak tersedia".to_string());
-    if let Some(bitmap) = resolver.graphics_bitmaps().first()
-        && let Some(r) = renderer_backend.renderer.as_mut()
-    {
-        let _ = r.present(bitmap);
-    }
-
     if request.json {
         let payload = serde_json::json!({
             "schema_version": RUN_SCHEMA_VERSION,
@@ -942,7 +886,6 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
             "key_events": key_events,
             "key_handled": key_handled,
             "crash_reports": resolver.crash_reports().len(),
-            "renderer": renderer_used,
         });
         let serialized = serde_json::to_string_pretty(&payload).map_err(json_error)?;
         println!("{serialized}");
@@ -980,7 +923,6 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
                 "tidak dipakai".to_string()
             }
         );
-        println!("Renderer:      {renderer_used}");
         println!(
             "Loop utama:   {}",
             if main_loop_idle {
