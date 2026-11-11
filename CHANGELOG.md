@@ -23,6 +23,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `arunika-dex-engine`: `Heap::alloc_array`.
 - `arunika-graphics-engine`: `GraphicsEngine::draw_triangle`.
 - `arunika-graphics-engine`: `GraphicsEngine::draw_circle`.
+- `arunika-host-linux`: `MinifbWindow::mouse_middle_down`.
 - `arunika-host-linux`: `MinifbWindow::mouse_right_down`.
 - `arunika-host-linux`: `MinifbWindow::set_title`.
 - `arunika-host-linux`: `CrashLogSink::count` dan `clear`.
