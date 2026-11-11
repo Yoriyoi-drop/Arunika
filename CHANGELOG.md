@@ -51,6 +51,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `arunika-sandbox-manager`: `validate_package_name`.
 - `arunika-sandbox-manager`: `validate_relative_path` untuk path multi-komponen.
 - `arunika-graphics-engine`: `GraphicsEngine::draw_line` (Bresenham).
+- `arunika-activity-runtime`: `ActivityManager::find_activity`.
 - `arunika-activity-runtime`: `ActivityManager` (task + intent).
 - `arunika-activity-runtime`: `TaskStack::find_mut` dan `top_mut`.
 - `arunika-activity-runtime`: `TaskStack::finish_activity` dan `contains`;

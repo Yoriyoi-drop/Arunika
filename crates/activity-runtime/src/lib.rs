@@ -400,6 +400,11 @@ impl ActivityManager {
     pub fn task_count(&self) -> usize {
         self.tasks.len()
     }
+
+    /// Cari aktivitas berdasarkan id di seluruh task.
+    pub fn find_activity(&self, id: u64) -> Option<&ActivityRecord> {
+        self.tasks.values().find_map(|stack| stack.find(id))
+    }
 }
 
 #[cfg(test)]
@@ -631,5 +636,15 @@ mod tests {
         am.register_component("android.intent.action.VIEW", target.clone());
         let intent = Intent::with_action("android.intent.action.VIEW");
         assert_eq!(am.resolver().resolve(&intent), Some(target));
+    }
+
+    #[test]
+    fn activity_manager_find_activity() {
+        let mut am = ActivityManager::new();
+        am.create_task("task1");
+        let cn = ComponentName::new("com.contoh", "Act");
+        let id = am.start_activity(cn, Intent::new()).expect("id");
+        assert_eq!(am.find_activity(id).unwrap().id, id);
+        assert!(am.find_activity(9999).is_none());
     }
 }
