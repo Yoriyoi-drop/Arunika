@@ -99,6 +99,11 @@ impl ApkReport {
     pub fn service_count(&self) -> usize {
         self.services.len()
     }
+
+    /// Jumlah receiver yang dideklarasikan.
+    pub fn receiver_count(&self) -> usize {
+        self.receivers.len()
+    }
 }
 
 #[derive(Serialize, Clone)]
