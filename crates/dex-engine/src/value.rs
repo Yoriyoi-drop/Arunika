@@ -172,6 +172,15 @@ impl Heap {
     }
 
     /// Panjang array pada referensi tertentu, bila objeknya array.
+    /// Alokasi array dengan panjang tetap dan tipe elemen tertentu.
+    pub fn alloc_array(&mut self, element_type: impl Into<String>, length: usize) -> Value {
+        let elements = vec![Value::Int(0); length];
+        self.alloc(Object::Array {
+            element_type: element_type.into(),
+            elements,
+        })
+    }
+
     pub fn array_len(&self, index: u32) -> Option<usize> {
         match self.get(index)? {
             Object::Array { elements, .. } => Some(elements.len()),
@@ -228,5 +237,13 @@ mod tests {
         assert_eq!(Value::from_float(0.25).as_float(), Some(0.25));
         assert_eq!(Value::from_long(1).as_int(), None);
         assert_eq!(Value::Int(1).as_wide(), None);
+    }
+
+    #[test]
+    fn alloc_array_membuat_array_dengan_panjang() {
+        let mut heap = Heap::new();
+        let arr = heap.alloc_array("I", 4);
+        let idx = arr.as_ref().unwrap();
+        assert_eq!(heap.array_len(idx), Some(4));
     }
 }

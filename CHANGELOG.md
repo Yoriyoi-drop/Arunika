@@ -19,6 +19,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
 ### Ditambahkan
 
+- `arunika-dex-engine`: `Heap::alloc_array`.
 - `arunika-graphics-engine`: `GraphicsEngine::draw_triangle`.
 - `arunika-graphics-engine`: `GraphicsEngine::draw_circle`.
 - `arunika-host-linux`: `MinifbWindow::set_title`.
