@@ -250,9 +250,11 @@ mod tests {
     fn primary_has_text_mendeteksi() {
         let mut cb = ClipboardManager::new();
         assert!(!cb.primary_has_text());
-        cb.set_primary_clip(ClipData::text("halo".to_string())).unwrap();
+        cb.set_primary_clip(ClipData::text("halo".to_string()))
+            .unwrap();
         assert!(cb.primary_has_text());
-        cb.set_primary_clip(ClipData::html("<b>x</b>".to_string())).unwrap();
+        cb.set_primary_clip(ClipData::html("<b>x</b>".to_string()))
+            .unwrap();
         assert!(!cb.primary_has_text());
     }
 
