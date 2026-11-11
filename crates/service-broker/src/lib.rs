@@ -51,6 +51,20 @@ impl ClipData {
         }
     }
 
+    /// Buat ClipData hanya HTML.
+    pub fn html(html: impl Into<String>) -> Self {
+        Self {
+            html: Some(html.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Tetapkan label pada ClipData (builder).
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
     /// Apakah data ini tidak mengandung apa pun.
     pub fn is_empty(&self) -> bool {
         self.text.is_none() && self.html.is_none() && self.label.is_none() && self.extras.is_empty()
@@ -261,5 +275,13 @@ mod tests {
         assert_eq!(e2.to_string(), "clipboard kosong: kosong");
         let e3 = ServiceError::InvalidClipData("buruk".into());
         assert_eq!(e3.to_string(), "data clipboard tidak valid: buruk");
+    }
+
+    #[test]
+    fn clipdata_html_dan_label() {
+        let d = ClipData::html("<b>x</b>").with_label("judul");
+        assert_eq!(d.html.as_deref(), Some("<b>x</b>"));
+        assert_eq!(d.label.as_deref(), Some("judul"));
+        assert!(!d.is_empty());
     }
 }
