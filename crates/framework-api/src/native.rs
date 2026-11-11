@@ -2058,11 +2058,16 @@ impl AndroidNativeMethods {
             ("setPrimaryClip", "(Landroid/content/ClipData;)V") => Some(Ok(Value::Int(0))),
             ("getPrimaryClip", "()Landroid/content/ClipData;") => Some(Ok(Value::Int(0))),
             ("hasPrimaryClip", "()Z") => Some((|| {
-                let manager = self
-                    .clipboard_manager
-                    .lock()
-                    .map_err(|_| "kunci clipboard gagal".to_string())?;
-                Ok(Value::Int(i32::from(manager.has_primary_clip())))
+                let has = if let Some(backend) = &self.clipboard_backend {
+                    backend.get_text().ok().flatten().is_some()
+                } else {
+                    let manager = self
+                        .clipboard_manager
+                        .lock()
+                        .map_err(|_| "kunci clipboard gagal".to_string())?;
+                    manager.has_primary_clip()
+                };
+                Ok(Value::Int(i32::from(has)))
             })()),
             _ => None,
         }
