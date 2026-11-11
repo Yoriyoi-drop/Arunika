@@ -313,6 +313,15 @@ mod tests {
     }
 
     #[test]
+    fn clear_mengosongkan() {
+        let mut reporter = CrashReporter::new();
+        reporter.report(CrashType::Panic, "boom".to_string()).unwrap();
+        assert_eq!(reporter.len(), 1);
+        reporter.clear();
+        assert_eq!(reporter.len(), 0);
+    }
+
+    #[test]
     fn latest_type_mengembalikan_jenis() {
         let mut r = CrashReporter::new();
         assert!(r.latest_type().is_none());

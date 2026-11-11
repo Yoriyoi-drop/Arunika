@@ -109,6 +109,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `arunika-framework-api`: `AndroidNativeMethods::with_clipboard_backend` dan
   `ClipboardManager` methods kini menggunakan backend host bila ada.
 - `arunika-crash-reporter`: `CrashReporter::has_type`.
+- `arunika-crash-reporter`: `CrashReporter::clear`.
 - `arunika-crash-reporter`: `CrashReporter::remove`.
 - `arunika-crash-reporter`: `CrashReporter::latest_type`.
 - `arunika-crash-reporter`: trait `CrashSink` (host contract) untuk menyerahkan
