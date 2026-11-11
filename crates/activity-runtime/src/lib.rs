@@ -303,6 +303,16 @@ impl TaskStack {
         self.activities.iter().find(|a| a.id == id)
     }
 
+    /// Cari aktivitas secara mutable berdasarkan ID.
+    pub fn find_mut(&mut self, id: u64) -> Option<&mut ActivityRecord> {
+        self.activities.iter_mut().find(|a| a.id == id)
+    }
+
+    /// Aktivitas teratas secara mutable, bila ada.
+    pub fn top_mut(&mut self) -> Option<&mut ActivityRecord> {
+        self.activities.last_mut()
+    }
+
     /// Semua aktivitas, dari bawah ke atas.
     pub fn activities(&self) -> &[ActivityRecord] {
         &self.activities
@@ -503,5 +513,18 @@ mod tests {
         assert!(!stack.contains(id));
         assert!(stack.is_empty());
         assert!(stack.finish_activity(999).is_none());
+    }
+
+    #[test]
+    fn task_stack_find_mut_dan_top_mut() {
+        let mut stack = TaskStack::new();
+        let cn = ComponentName::new("com.contoh", "Act");
+        let id = stack.start_activity(cn, Intent::new(), "task1");
+        let rec = stack.find_mut(id).unwrap();
+        rec.transition_to(ActivityState::Started).unwrap();
+        assert_eq!(stack.find(id).unwrap().state, ActivityState::Started);
+        let top = stack.top_mut().unwrap();
+        top.transition_to(ActivityState::Resumed).unwrap();
+        assert_eq!(stack.top().unwrap().state, ActivityState::Resumed);
     }
 }
