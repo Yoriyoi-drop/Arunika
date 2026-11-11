@@ -19,6 +19,9 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
 ### Ditambahkan
 
+- `arunika-framework-api`: method `ClipboardManager` (`setText`/`getText`/
+  `hasText`/`hasPrimaryClip`) yang terhubung ke service-broker, sehingga
+  aplikasi dapat memakai clipboard.
 - `arunika-host-linux`: `MinifbWindow::run_for_frames` untuk loop presentasi
   sederhana dengan penghitungan frame, irisan pertama event loop host.
 - `arunika-host-linux`: kontrak `AudioBackend` beserta `NullAudioBackend` dan

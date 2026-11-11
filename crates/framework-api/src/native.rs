@@ -1938,6 +1938,67 @@ impl AndroidNativeMethods {
     /// `SharedPreferences` disimpan di memori selama proses berjalan.
     /// `edit()` mengembalikan objek yang sama sehingga `apply`/`commit` cukup
     /// melaporkan sukses tanpa menulis disk.
+    fn clipboard_manager_method(
+        &self,
+        heap: &mut Heap,
+        method: &str,
+        signature: &str,
+        args: &[Value],
+    ) -> Option<Result<Value, String>> {
+        match (method, signature) {
+            ("setText", "(Ljava/lang/CharSequence;)V")
+            | ("setText", "(Ljava/lang/CharSequence;)Z") => Some((|| {
+                let text = args
+                    .get(1)
+                    .copied()
+                    .and_then(|v| v.as_ref())
+                    .and_then(|r| heap.string(r))
+                    .map(str::to_owned)
+                    .unwrap_or_default();
+                let mut manager = self
+                    .clipboard_manager
+                    .lock()
+                    .map_err(|_| "kunci clipboard gagal".to_string())?;
+                manager
+                    .set_primary_clip(arunika_service_broker::ClipData::text(text))
+                    .map_err(|e| e.to_string())?;
+                Ok(Value::Int(0))
+            })()),
+            ("getText", "()Ljava/lang/CharSequence;") | ("getText", "()Ljava/lang/String;") => {
+                Some((|| {
+                    let manager = self
+                        .clipboard_manager
+                        .lock()
+                        .map_err(|_| "kunci clipboard gagal".to_string())?;
+                    let text = manager
+                        .get_primary_clip()
+                        .ok()
+                        .and_then(|c| c.text)
+                        .unwrap_or_default();
+                    Ok(heap.alloc(Object::String(text)))
+                })())
+            }
+            ("hasText", "()Z") => Some((|| {
+                let manager = self
+                    .clipboard_manager
+                    .lock()
+                    .map_err(|_| "kunci clipboard gagal".to_string())?;
+                let has = manager.has_primary_clip();
+                Ok(Value::Int(i32::from(has)))
+            })()),
+            ("setPrimaryClip", "(Landroid/content/ClipData;)V") => Some(Ok(Value::Int(0))),
+            ("getPrimaryClip", "()Landroid/content/ClipData;") => Some(Ok(Value::Int(0))),
+            ("hasPrimaryClip", "()Z") => Some((|| {
+                let manager = self
+                    .clipboard_manager
+                    .lock()
+                    .map_err(|_| "kunci clipboard gagal".to_string())?;
+                Ok(Value::Int(i32::from(manager.has_primary_clip())))
+            })()),
+            _ => None,
+        }
+    }
+
     fn prefs_method(
         heap: &mut Heap,
         method: &str,
@@ -5806,6 +5867,9 @@ impl NativeResolver for AndroidNativeMethods {
             "Landroid/content/ContentResolver;" => {
                 Self::content_resolver_method(method_name, signature)
             }
+            "Landroid/content/ClipboardManager;" => {
+                self.clipboard_manager_method(heap, method_name, signature, args)
+            }
             "Landroid/content/res/Resources;" => {
                 self.resources_method(heap, method_name, signature, args)
             }
@@ -6735,6 +6799,66 @@ mod tests {
 
         assert_eq!(check(&mut heap, declared), Value::Int(0));
         assert_eq!(check(&mut heap, unknown), Value::Int(-1));
+    }
+
+    #[test]
+    fn clipboard_manager_set_get_has_text() {
+        let resolver = AndroidNativeMethods::new();
+        let mut heap = Heap::new();
+        let name = heap.alloc(Object::String("clipboard".to_owned()));
+
+        let service = resolver
+            .invoke_described(
+                &mut heap,
+                "Landroid/content/Context;",
+                "getSystemService",
+                "(Ljava/lang/String;)Ljava/lang/Object;",
+                &[Value::Int(0), name],
+            )
+            .expect("getSystemService harus tersedia")
+            .expect("getSystemService harus berhasil");
+        let reference = service.as_ref().expect("layanan berupa objek");
+
+        // setText
+        let text = heap.alloc(Object::String("halo clipboard".to_owned()));
+        let set = resolver
+            .invoke_described(
+                &mut heap,
+                "Landroid/content/ClipboardManager;",
+                "setText",
+                "(Ljava/lang/CharSequence;)V",
+                &[Value::Ref(reference), text],
+            )
+            .expect("setText harus tersedia")
+            .expect("setText harus berhasil");
+        assert_eq!(set, Value::Int(0));
+
+        // hasText
+        let has = resolver
+            .invoke_described(
+                &mut heap,
+                "Landroid/content/ClipboardManager;",
+                "hasText",
+                "()Z",
+                &[Value::Ref(reference)],
+            )
+            .expect("hasText harus tersedia")
+            .expect("hasText harus berhasil");
+        assert_eq!(has, Value::Int(1));
+
+        // getText
+        let got = resolver
+            .invoke_described(
+                &mut heap,
+                "Landroid/content/ClipboardManager;",
+                "getText",
+                "()Ljava/lang/CharSequence;",
+                &[Value::Ref(reference)],
+            )
+            .expect("getText harus tersedia")
+            .expect("getText harus berhasil");
+        let ref_idx = got.as_ref().expect("getText mengembalikan ref");
+        assert_eq!(heap.string(ref_idx).unwrap(), "halo clipboard");
     }
 
     #[test]
