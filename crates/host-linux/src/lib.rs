@@ -1170,12 +1170,6 @@ mod clipboard_host_tests {
     }
 }
 
-/// Kontrak backend audio host Linux.
-pub trait AudioBackend {
-    fn play(&mut self, source: &str) -> Result<(), HostLinuxError>;
-    fn stop(&mut self) -> Result<(), HostLinuxError>;
-}
-
 /// Backend audio null (mencatat operasi, tanpa suara) untuk pengujian dan fallback.
 #[derive(Debug, Clone, Default)]
 pub struct NullAudioBackend {
@@ -1189,13 +1183,13 @@ impl NullAudioBackend {
     }
 }
 
-impl AudioBackend for NullAudioBackend {
-    fn play(&mut self, source: &str) -> Result<(), HostLinuxError> {
+impl arunika_audio_manager::AudioBackend for NullAudioBackend {
+    fn play(&mut self, source: &str) -> Result<(), String> {
         self.played.push(source.to_owned());
         Ok(())
     }
 
-    fn stop(&mut self) -> Result<(), HostLinuxError> {
+    fn stop(&mut self) -> Result<(), String> {
         self.stopped += 1;
         Ok(())
     }
@@ -1205,19 +1199,17 @@ impl AudioBackend for NullAudioBackend {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CommandAudioBackend;
 
-impl AudioBackend for CommandAudioBackend {
-    fn play(&mut self, source: &str) -> Result<(), HostLinuxError> {
+impl arunika_audio_manager::AudioBackend for CommandAudioBackend {
+    fn play(&mut self, source: &str) -> Result<(), String> {
         for prog in ["pw-play", "paplay", "aplay"] {
             if std::process::Command::new(prog).arg(source).spawn().is_ok() {
                 return Ok(());
             }
         }
-        Err(HostLinuxError::AudioNotReady(
-            "tidak ada utilitas audio sistem".into(),
-        ))
+        Err("tidak ada utilitas audio sistem".to_string())
     }
 
-    fn stop(&mut self) -> Result<(), HostLinuxError> {
+    fn stop(&mut self) -> Result<(), String> {
         // Penghentian proses audio nyata ditangani oleh utilitas host;
         // di sini tidak ada proses yang dilacak.
         Ok(())
@@ -1226,7 +1218,8 @@ impl AudioBackend for CommandAudioBackend {
 
 #[cfg(test)]
 mod audio_host_tests {
-    use super::{AudioBackend, CommandAudioBackend, NullAudioBackend};
+    use super::{CommandAudioBackend, NullAudioBackend};
+    use arunika_audio_manager::AudioBackend;
 
     #[test]
     fn null_audio_backend_mencatat_operasi() {

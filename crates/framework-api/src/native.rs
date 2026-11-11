@@ -108,6 +108,8 @@ pub struct AndroidNativeMethods {
     graphics_engine: std::sync::Arc<std::sync::Mutex<GraphicsEngine>>,
     /// Manajer audio dalam proses (model, tanpa backend host nyata).
     audio_manager: std::sync::Arc<std::sync::Mutex<AudioManager>>,
+    /// Backend audio host (opsional).
+    audio_backend: Option<Arc<std::sync::Mutex<dyn arunika_audio_manager::AudioBackend>>>,
     /// Manajer clipboard dalam proses (model, tanpa backend host nyata).
     clipboard_manager: std::sync::Arc<std::sync::Mutex<ClipboardManager>>,
     /// Backend clipboard host (opsional).
@@ -143,6 +145,7 @@ impl Default for AndroidNativeMethods {
             )),
             graphics_engine: std::sync::Arc::new(std::sync::Mutex::new(GraphicsEngine::baru())),
             audio_manager: std::sync::Arc::new(std::sync::Mutex::new(AudioManager::new())),
+            audio_backend: None,
             clipboard_manager: std::sync::Arc::new(std::sync::Mutex::new(ClipboardManager::new())),
             clipboard_backend: None,
             thread_manager: std::sync::Arc::new(std::sync::Mutex::new(ThreadManager::baru())),
@@ -196,6 +199,14 @@ impl AndroidNativeMethods {
 
     pub fn with_crash_sink(mut self, sink: Arc<dyn arunika_crash_reporter::CrashSink>) -> Self {
         self.crash_sink = Some(sink);
+        self
+    }
+
+    pub fn with_audio_backend(
+        mut self,
+        backend: Arc<std::sync::Mutex<dyn arunika_audio_manager::AudioBackend>>,
+    ) -> Self {
+        self.audio_backend = Some(backend);
         self
     }
 
@@ -305,6 +316,30 @@ impl AndroidNativeMethods {
             && let Some(sink) = &self.crash_sink
         {
             let _ = sink.record(&report);
+        }
+    }
+
+    /// Memutar sumber audio melalui backend host, bila tersedia.
+    pub fn play_host_audio(&self, source: &str) -> Result<(), String> {
+        if let Some(backend) = &self.audio_backend {
+            backend
+                .lock()
+                .map_err(|_| "kunci audio gagal".to_string())?
+                .play(source)
+        } else {
+            Err("backend audio host tidak tersedia".to_string())
+        }
+    }
+
+    /// Menghentikan pemutaran audio host, bila backend tersedia.
+    pub fn stop_host_audio(&self) -> Result<(), String> {
+        if let Some(backend) = &self.audio_backend {
+            backend
+                .lock()
+                .map_err(|_| "kunci audio gagal".to_string())?
+                .stop()
+        } else {
+            Err("backend audio host tidak tersedia".to_string())
         }
     }
 
@@ -6909,6 +6944,28 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(has, Value::Int(1));
+    }
+
+    #[test]
+    fn audio_backend_host_dipakai() {
+        #[derive(Debug)]
+        struct MockBackend(std::sync::Mutex<Vec<String>>);
+        impl arunika_audio_manager::AudioBackend for MockBackend {
+            fn play(&mut self, source: &str) -> Result<(), String> {
+                self.0.lock().unwrap().push(source.to_owned());
+                Ok(())
+            }
+            fn stop(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let backend = std::sync::Arc::new(std::sync::Mutex::new(MockBackend(
+            std::sync::Mutex::new(Vec::new()),
+        )));
+        let resolver = AndroidNativeMethods::new().with_audio_backend(backend.clone());
+        resolver.play_host_audio("musik.mp3").unwrap();
+        let played = backend.lock().unwrap().0.lock().unwrap().clone();
+        assert_eq!(played, vec!["musik.mp3".to_string()]);
     }
 
     #[test]

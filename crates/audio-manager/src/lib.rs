@@ -12,6 +12,12 @@ use serde::Serialize;
 use std::collections::HashMap;
 use thiserror::Error;
 
+/// Kontrak backend audio host yang dapat diimplementasikan platform.
+pub trait AudioBackend: Send + Sync + std::fmt::Debug {
+    fn play(&mut self, source: &str) -> Result<(), String>;
+    fn stop(&mut self) -> Result<(), String>;
+}
+
 /// Kesalahan manajer audio.
 #[derive(Debug, Error)]
 pub enum AudioError {

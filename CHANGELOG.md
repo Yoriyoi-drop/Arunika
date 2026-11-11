@@ -19,6 +19,11 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
 ### Ditambahkan
 
+- `arunika-audio-manager`: trait `AudioBackend` (host contract).
+- `arunika-host-linux`: `NullAudioBackend`/`CommandAudioBackend` mengimplementasikan
+  `AudioBackend` domain.
+- `arunika-framework-api`: `AndroidNativeMethods::with_audio_backend` dan
+  `play_host_audio`/`stop_host_audio`.
 - `arunika-service-broker`: trait `ClipboardBackend` (host contract).
 - `arunika-host-linux`: `InMemoryClipboard`/`SystemClipboard` mengimplementasikan
   `ClipboardBackend` domain.
