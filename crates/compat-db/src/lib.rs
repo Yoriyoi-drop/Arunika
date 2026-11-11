@@ -202,10 +202,10 @@ mod tests {
     use super::requires_bluetooth_permission;
     use super::requires_camera_feature;
     use super::requires_camera_permission;
+    use super::requires_contacts_permission;
     use super::requires_internet_permission;
     use super::requires_location_permission;
     use super::requires_microphone_permission;
-    use super::requires_contacts_permission;
     use super::requires_nfc_permission;
     use super::requires_storage_permission;
 
