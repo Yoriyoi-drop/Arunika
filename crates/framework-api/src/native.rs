@@ -218,6 +218,21 @@ impl AndroidNativeMethods {
         self
     }
 
+    /// Apakah sink crash host tersedia.
+    pub fn has_crash_sink(&self) -> bool {
+        self.crash_sink.is_some()
+    }
+
+    /// Apakah backend audio host tersedia.
+    pub fn has_audio_backend(&self) -> bool {
+        self.audio_backend.is_some()
+    }
+
+    /// Apakah backend clipboard host tersedia.
+    pub fn has_clipboard_backend(&self) -> bool {
+        self.clipboard_backend.is_some()
+    }
+
     /// Memberi runtime akses baca ke aset di dalam APK.
     pub fn with_assets(mut self, assets: Arc<dyn AssetSource>) -> Self {
         self.assets = Some(assets);
@@ -6893,6 +6908,24 @@ mod tests {
         assert_eq!(recorded, vec!["boom".to_string()]);
         // In-memory reporter juga terisi.
         assert_eq!(resolver.crash_reports().len(), 1);
+    }
+
+    #[test]
+    fn has_backend_flags() {
+        #[derive(Debug)]
+        struct MockSink;
+        impl arunika_crash_reporter::CrashSink for MockSink {
+            fn record(&self, _report: &arunika_crash_reporter::CrashReport) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let resolver = AndroidNativeMethods::new();
+        assert!(!resolver.has_crash_sink());
+        assert!(!resolver.has_audio_backend());
+        assert!(!resolver.has_clipboard_backend());
+        let sink = std::sync::Arc::new(MockSink);
+        let r2 = AndroidNativeMethods::new().with_crash_sink(sink);
+        assert!(r2.has_crash_sink());
     }
 
     #[test]
