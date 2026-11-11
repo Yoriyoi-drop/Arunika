@@ -739,9 +739,12 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
     // dilaporkan sebagai peringatan: aplikasi yang tidak memakai aset tetap
     // dapat dijalankan, sedangkan AssetManager.open akan menjelaskan
     // keterbatasannya bila dipanggil.
-    let mut resolver = arunika_framework_api::AndroidNativeMethods::with_app_dir(data_root)
+    let mut resolver = arunika_framework_api::AndroidNativeMethods::with_app_dir(data_root.clone())
         .with_manifest(manifest_metadata(&report))
-        .with_file_system(std::sync::Arc::new(file_system));
+        .with_file_system(std::sync::Arc::new(file_system))
+        .with_crash_sink(std::sync::Arc::new(arunika_host_linux::CrashLogSink::new(
+            data_root.join("crash.log"),
+        )));
     match arunika_host_linux::ApkAssetSource::new(path) {
         Ok(source) => resolver = resolver.with_assets(std::sync::Arc::new(source)),
         Err(error) => eprintln!("Peringatan: aset APK tidak tersedia ({error})."),

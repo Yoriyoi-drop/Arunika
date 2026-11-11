@@ -116,6 +116,9 @@ pub struct AndroidNativeMethods {
     java_vm: std::sync::Arc<std::sync::Mutex<JavaVm>>,
     /// Pelapor crash untuk menangkap eksepsi tidak tertangkap selama eksekusi.
     crash_reporter: std::sync::Arc<std::sync::Mutex<CrashReporter>>,
+    /// Sink crash report host (opsional) untuk menyimpan laporan ke backend
+    /// host (berkas, journald, syslog).
+    crash_sink: Option<Arc<dyn arunika_crash_reporter::CrashSink>>,
 }
 
 impl Default for AndroidNativeMethods {
@@ -142,6 +145,7 @@ impl Default for AndroidNativeMethods {
             thread_manager: std::sync::Arc::new(std::sync::Mutex::new(ThreadManager::baru())),
             java_vm: std::sync::Arc::new(std::sync::Mutex::new(JavaVm::baru())),
             crash_reporter: std::sync::Arc::new(std::sync::Mutex::new(CrashReporter::new())),
+            crash_sink: None,
         }
     }
 }
@@ -184,6 +188,11 @@ impl AndroidNativeMethods {
     /// Memberi runtime akses ke direktori data aplikasi yang sudah dikonfinemen.
     pub fn with_file_system(mut self, file_system: Arc<dyn ConfinedFileSystem>) -> Self {
         self.file_system = Some(file_system);
+        self
+    }
+
+    pub fn with_crash_sink(mut self, sink: Arc<dyn arunika_crash_reporter::CrashSink>) -> Self {
+        self.crash_sink = Some(sink);
         self
     }
 
@@ -279,11 +288,13 @@ impl AndroidNativeMethods {
 
     /// Catat satu crash yang terjadi selama eksekusi aplikasi.
     pub fn record_crash(&self, crash_type: CrashType, message: String) {
-        let _ = self
-            .crash_reporter
-            .lock()
-            .expect("kunci pelapor crash")
-            .report(crash_type, message);
+        let mut reporter = self.crash_reporter.lock().expect("kunci pelapor crash");
+        if let Ok(id) = reporter.report(crash_type, message.clone())
+            && let Some(report) = reporter.get(id).cloned()
+            && let Some(sink) = &self.crash_sink
+        {
+            let _ = sink.record(&report);
+        }
     }
 
     /// Memberi runtime akses baca ke resource mentah (`res/`) di dalam APK.
@@ -6799,6 +6810,26 @@ mod tests {
 
         assert_eq!(check(&mut heap, declared), Value::Int(0));
         assert_eq!(check(&mut heap, unknown), Value::Int(-1));
+    }
+
+    #[test]
+    fn record_crash_memanggil_sink_host() {
+        #[derive(Debug)]
+        struct MockSink(std::sync::Mutex<Vec<String>>);
+        impl arunika_crash_reporter::CrashSink for MockSink {
+            fn record(&self, report: &arunika_crash_reporter::CrashReport) -> Result<(), String> {
+                self.0.lock().unwrap().push(report.message.clone());
+                Ok(())
+            }
+        }
+
+        let sink = std::sync::Arc::new(MockSink(std::sync::Mutex::new(Vec::new())));
+        let resolver = AndroidNativeMethods::new().with_crash_sink(sink.clone());
+        resolver.record_crash(arunika_crash_reporter::CrashType::Panic, "boom".to_string());
+        let recorded = sink.0.lock().unwrap().clone();
+        assert_eq!(recorded, vec!["boom".to_string()]);
+        // In-memory reporter juga terisi.
+        assert_eq!(resolver.crash_reports().len(), 1);
     }
 
     #[test]

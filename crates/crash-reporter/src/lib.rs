@@ -96,6 +96,14 @@ impl CrashReport {
     }
 }
 
+/// Kontrak sink crash report yang dapat diimplementasikan host.
+///
+/// Memungkinkan runtime (framework-api) menyerahkan laporan crash ke backend
+/// host (berkas, journald, syslog) tanpa bergantung pada detail platform.
+pub trait CrashSink: Send + Sync + std::fmt::Debug {
+    fn record(&self, report: &CrashReport) -> Result<(), String>;
+}
+
 /// Penyimpanan laporan crash dalam memori.
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct CrashReporter {

@@ -735,6 +735,12 @@ pub struct CrashLogSink {
     path: std::path::PathBuf,
 }
 
+impl arunika_crash_reporter::CrashSink for CrashLogSink {
+    fn record(&self, report: &arunika_crash_reporter::CrashReport) -> Result<(), String> {
+        CrashLogSink::record(self, report).map_err(|e| e.to_string())
+    }
+}
+
 impl CrashLogSink {
     pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
         Self { path: path.into() }

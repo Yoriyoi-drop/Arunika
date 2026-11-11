@@ -19,6 +19,11 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
 ### Ditambahkan
 
+- `arunika-crash-reporter`: trait `CrashSink` (host contract) untuk menyerahkan
+  laporan crash ke backend host.
+- `arunika-host-linux`: implementasi `CrashSink` untuk `CrashLogSink`.
+- `arunika-framework-api`: `AndroidNativeMethods::with_crash_sink` dan
+  `record_crash` kini juga menyerahkan laporan ke sink host.
 - `arunika-framework-api`: method `ClipboardManager` (`setText`/`getText`/
   `hasText`/`hasPrimaryClip`) yang terhubung ke service-broker, sehingga
   aplikasi dapat memakai clipboard.
