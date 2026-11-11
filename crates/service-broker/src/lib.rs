@@ -36,6 +36,8 @@ pub struct ClipData {
     pub label: Option<String>,
     /// Ekstra parameter tambahan (mis. MIME type).
     pub extras: HashMap<String, String>,
+    /// URI konten (opsional, untuk clipboard non-teks).
+    pub uri: Option<String>,
 }
 
 impl ClipData {
@@ -59,6 +61,20 @@ impl ClipData {
         }
     }
 
+    /// Buat ClipData hanya URI.
+    pub fn uri(uri: impl Into<String>) -> Self {
+        Self {
+            uri: Some(uri.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Tetapkan URI pada ClipData (builder).
+    pub fn with_uri(mut self, uri: impl Into<String>) -> Self {
+        self.uri = Some(uri.into());
+        self
+    }
+
     /// Tetapkan label pada ClipData (builder).
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
@@ -67,7 +83,7 @@ impl ClipData {
 
     /// Apakah data ini tidak mengandung apa pun.
     pub fn is_empty(&self) -> bool {
-        self.text.is_none() && self.html.is_none() && self.label.is_none() && self.extras.is_empty()
+        self.text.is_none() && self.html.is_none() && self.label.is_none() && self.extras.is_empty() && self.uri.is_none()
     }
 
     /// Tambahkan pasangan kunci/nilai ke extras.
@@ -293,6 +309,15 @@ mod tests {
         assert_eq!(d.html.as_deref(), Some("<b>x</b>"));
         assert_eq!(d.label.as_deref(), Some("judul"));
         assert!(!d.is_empty());
+    }
+
+    #[test]
+    fn clipdata_uri_dan_builder() {
+        let d = ClipData::uri("file:///tmp/a.txt").with_label("f");
+        assert_eq!(d.uri.as_deref(), Some("file:///tmp/a.txt"));
+        assert_eq!(d.label.as_deref(), Some("f"));
+        assert!(!d.is_empty());
+        assert!(ClipData::new().is_empty());
     }
 
     #[test]
