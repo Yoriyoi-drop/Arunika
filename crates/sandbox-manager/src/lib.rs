@@ -216,6 +216,16 @@ impl PermissionPolicy {
         self.granted.iter().cloned().collect()
     }
 
+    /// Jumlah izin yang diberikan.
+    pub fn len(&self) -> usize {
+        self.granted.len()
+    }
+
+    /// Apakah tidak ada izin yang diberikan.
+    pub fn is_empty(&self) -> bool {
+        self.granted.is_empty()
+    }
+
     pub fn grant(&mut self, permission: impl Into<String>) {
         self.granted.insert(permission.into());
     }
@@ -606,6 +616,17 @@ mod tests {
             policy.granted(),
             vec!["android.permission.INTERNET".to_string()]
         );
+    }
+
+    #[test]
+    fn permission_policy_len_dan_is_empty() {
+        let policy = PermissionPolicy::from_permissions(&[]);
+        assert!(policy.is_empty());
+        assert_eq!(policy.len(), 0);
+        let policy2 =
+            PermissionPolicy::from_permissions(&["android.permission.INTERNET".to_string()]);
+        assert!(!policy2.is_empty());
+        assert_eq!(policy2.len(), 1);
     }
 
     #[test]

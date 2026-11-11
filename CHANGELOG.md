@@ -46,6 +46,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `arunika-threading`: `Mutex::is_locked`.
 - `arunika-threading`: `ThreadManager::find_by_name`.
 - `arunika-threading`: `ThreadManager::thread_mut` dan `Mutex::nilai_mut`.
+- `arunika-sandbox-manager`: `PermissionPolicy::len` dan `is_empty`.
 - `arunika-sandbox-manager`: `validate_package_name`.
 - `arunika-sandbox-manager`: `validate_relative_path` untuk path multi-komponen.
 - `arunika-graphics-engine`: `GraphicsEngine::draw_line` (Bresenham).
