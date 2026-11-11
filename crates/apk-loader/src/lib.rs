@@ -94,6 +94,11 @@ impl ApkReport {
     pub fn activity_count(&self) -> usize {
         self.activities.len()
     }
+
+    /// Jumlah service yang dideklarasikan.
+    pub fn service_count(&self) -> usize {
+        self.services.len()
+    }
 }
 
 #[derive(Serialize, Clone)]
