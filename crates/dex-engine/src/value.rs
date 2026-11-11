@@ -176,6 +176,22 @@ impl Heap {
         }
     }
 
+    /// Referensi mutable ke string pada indeks tertentu, bila objeknya string.
+    pub fn string_mut(&mut self, index: u32) -> Option<&mut String> {
+        match self.get_mut(index)? {
+            Object::String(value) => Some(value),
+            Object::Instance { .. }
+            | Object::Array { .. }
+            | Object::Class { .. }
+            | Object::List { .. }
+            | Object::Boxed { .. }
+            | Object::Map { .. }
+            | Object::Method { .. }
+            | Object::Stream { .. }
+            | Object::Bitmap { .. } => None,
+        }
+    }
+
     /// Panjang array pada referensi tertentu, bila objeknya array.
     /// Alokasi array dengan panjang tetap dan tipe elemen tertentu.
     pub fn alloc_array(&mut self, element_type: impl Into<String>, length: usize) -> Value {
@@ -258,5 +274,16 @@ mod tests {
         let v = heap.alloc_string("halo");
         let idx = v.as_ref().unwrap();
         assert_eq!(heap.string(idx), Some("halo"));
+    }
+
+    #[test]
+    fn string_mut_mengubah() {
+        let mut heap = Heap::new();
+        let v = heap.alloc_string("halo");
+        let idx = v.as_ref().unwrap();
+        if let Some(s) = heap.string_mut(idx) {
+            s.push_str(" dunia");
+        }
+        assert_eq!(heap.string(idx), Some("halo dunia"));
     }
 }

@@ -22,6 +22,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `arunika-audio-manager`: `AudioManager::has_track`.
 - `arunika-audio-manager`: `AudioManager::paused_count`.
 - `arunika-audio-manager`: `AudioManager::playing_count`.
+- `arunika-dex-engine`: `Heap::string_mut`.
 - `arunika-dex-engine`: `Heap::alloc_string`.
 - `arunika-dex-engine`: `Heap::alloc_array`.
 - `arunika-graphics-engine`: `GraphicsEngine::draw_circle_filled`.
