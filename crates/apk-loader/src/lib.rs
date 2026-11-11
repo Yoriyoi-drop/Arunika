@@ -84,6 +84,11 @@ impl ApkReport {
     pub fn native_lib_count(&self) -> usize {
         self.native_libraries.len()
     }
+
+    /// Jumlah izin yang dideklarasikan.
+    pub fn permission_count(&self) -> usize {
+        self.permissions.len()
+    }
 }
 
 #[derive(Serialize, Clone)]
