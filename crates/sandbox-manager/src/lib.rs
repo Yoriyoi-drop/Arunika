@@ -233,6 +233,11 @@ impl PermissionPolicy {
     pub fn revoke(&mut self, permission: &str) {
         self.granted.remove(permission);
     }
+
+    /// Cabut semua izin yang diberikan.
+    pub fn revoke_all(&mut self) {
+        self.granted.clear();
+    }
 }
 
 /// Hasil satu operasi sandboxes dalam lintasan audit.
@@ -635,6 +640,17 @@ mod tests {
             PermissionPolicy::from_permissions(&["android.permission.INTERNET".to_string()]);
         assert!(!policy2.is_empty());
         assert_eq!(policy2.len(), 1);
+    }
+
+    #[test]
+    fn permission_policy_revoke_all() {
+        let mut policy = PermissionPolicy::from_permissions(&[
+            "android.permission.INTERNET".to_string(),
+            "android.permission.CAMERA".to_string(),
+        ]);
+        assert_eq!(policy.len(), 2);
+        policy.revoke_all();
+        assert!(policy.is_empty());
     }
 
     #[test]

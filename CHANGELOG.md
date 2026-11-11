@@ -59,6 +59,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `arunika-threading`: `ThreadManager::find_by_name`.
 - `arunika-threading`: `ThreadManager::thread_mut` dan `Mutex::nilai_mut`.
 - `arunika-sandbox-manager`: `SandboxAudit::allowed_count`.
+- `arunika-sandbox-manager`: `PermissionPolicy::revoke_all`.
 - `arunika-sandbox-manager`: `PermissionPolicy::len` dan `is_empty`.
 - `arunika-sandbox-manager`: `validate_package_name`.
 - `arunika-sandbox-manager`: `validate_relative_path` untuk path multi-komponen.
