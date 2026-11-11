@@ -39,6 +39,7 @@ Versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `arunika-apk-loader`: `ApkReport::native_lib_count`.
 - `arunika-apk-loader`: `ApkReport::dex_count` dan `has_launchable_activity`.
 - `arunika-compat-db`: `is_multidex_apk`.
+- `arunika-compat-db`: `requires_bluetooth_permission`.
 - `arunika-compat-db`: `requires_microphone_permission`.
 - `arunika-compat-db`: `requires_location_permission`.
 - `arunika-compat-db`: `requires_camera_permission`.

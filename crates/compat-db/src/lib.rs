@@ -94,6 +94,16 @@ pub fn requires_microphone_permission(permissions: &[String]) -> bool {
         .any(|p| p.contains("android.permission.RECORD_AUDIO"))
 }
 
+/// Apakah APK meminta izin Bluetooth.
+pub fn requires_bluetooth_permission(permissions: &[String]) -> bool {
+    permissions.iter().any(|p| {
+        p.contains("android.permission.BLUETOOTH")
+            || p.contains("android.permission.BLUETOOTH_ADMIN")
+            || p.contains("android.permission.BLUETOOTH_CONNECT")
+            || p.contains("android.permission.BLUETOOTH_SCAN")
+    })
+}
+
 impl CompatibilityReport {
     pub fn from_apk(report: &ApkReport) -> Self {
         let mut framework = FrameworkCoverageModel::empty();
@@ -177,6 +187,7 @@ mod tests {
     use super::requires_camera_permission;
     use super::requires_internet_permission;
     use super::requires_location_permission;
+    use super::requires_bluetooth_permission;
     use super::requires_microphone_permission;
     use super::requires_storage_permission;
 
@@ -545,6 +556,14 @@ mod tests {
         assert!(requires_microphone_permission(&perms));
         let none: Vec<String> = vec![];
         assert!(!requires_microphone_permission(&none));
+    }
+
+    #[test]
+    fn detects_bluetooth_permission() {
+        let perms = vec!["android.permission.BLUETOOTH_CONNECT".to_string()];
+        assert!(requires_bluetooth_permission(&perms));
+        let none: Vec<String> = vec![];
+        assert!(!requires_bluetooth_permission(&none));
     }
 
     #[test]
