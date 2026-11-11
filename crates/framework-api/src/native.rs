@@ -323,6 +323,14 @@ impl AndroidNativeMethods {
             .to_vec()
     }
 
+    /// Jumlah laporan crash yang tersimpan.
+    pub fn crash_report_count(&self) -> usize {
+        self.crash_reporter
+            .lock()
+            .expect("kunci pelapor crash")
+            .len()
+    }
+
     /// Catat satu crash yang terjadi selama eksekusi aplikasi.
     pub fn record_crash(&self, crash_type: CrashType, message: String) {
         let mut reporter = self.crash_reporter.lock().expect("kunci pelapor crash");
@@ -6908,6 +6916,14 @@ mod tests {
         assert_eq!(recorded, vec!["boom".to_string()]);
         // In-memory reporter juga terisi.
         assert_eq!(resolver.crash_reports().len(), 1);
+    }
+
+    #[test]
+    fn crash_report_count_menghitung() {
+        let resolver = AndroidNativeMethods::new();
+        assert_eq!(resolver.crash_report_count(), 0);
+        resolver.record_crash(arunika_crash_reporter::CrashType::Panic, "boom".to_string());
+        assert_eq!(resolver.crash_report_count(), 1);
     }
 
     #[test]
