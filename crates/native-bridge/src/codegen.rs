@@ -1,0 +1,986 @@
+//! Terjemahan IR (Intermediate Representation) ke kode mesin host x86_64.
+//!
+//! Modul ini menerima `IrModule` dari translator dan menghasilkan buffer
+//! instruksi mesin x86_64 (System V AMD64 ABI) yang dapat dieksekusi.
+//!
+//! Saat ini mendukung subset instruksi dasar: Mov, Add, Sub, Ret, Syscall,
+//! Jmp, JmpCond, Label, Nop, Call. Instruksi yang tidak didukung dikembalikan
+//! sebagai error agar tidak dijalankan secara diam-diam.
+
+use crate::JniError;
+use crate::JniResult;
+use crate::JniValue;
+use crate::translator::{IrCondition, IrFunction, IrModule, IrOp, IrOperand, IrReg};
+
+/// Register fisik x86_64 yang tersedia untuk alokasi virtual register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(dead_code)]
+enum X86Reg {
+    Rax,
+    Rcx,
+    Rdx,
+    Rbx,
+    Rsp,
+    Rbp,
+    Rsi,
+    Rdi,
+    R8,
+    R9,
+    R10,
+    R11,
+    R12,
+    R13,
+    R14,
+    R15,
+}
+
+impl X86Reg {
+    /// Kode register dalam encoding ModR/M (3 bit bawah).
+    fn code(self) -> u8 {
+        match self {
+            X86Reg::Rax => 0,
+            X86Reg::Rcx => 1,
+            X86Reg::Rdx => 2,
+            X86Reg::Rbx => 3,
+            X86Reg::Rsp => 4,
+            X86Reg::Rbp => 5,
+            X86Reg::Rsi => 6,
+            X86Reg::Rdi => 7,
+            X86Reg::R8 => 0,
+            X86Reg::R9 => 1,
+            X86Reg::R10 => 2,
+            X86Reg::R11 => 3,
+            X86Reg::R12 => 4,
+            X86Reg::R13 => 5,
+            X86Reg::R14 => 6,
+            X86Reg::R15 => 7,
+        }
+    }
+
+    /// Apakah register perlu REX prefix (R8-R15).
+    fn needs_rex(self) -> bool {
+        matches!(
+            self,
+            X86Reg::R8
+                | X86Reg::R9
+                | X86Reg::R10
+                | X86Reg::R11
+                | X86Reg::R12
+                | X86Reg::R13
+                | X86Reg::R14
+                | X86Reg::R15
+        )
+    }
+}
+
+/// Pemetaan virtual register (IrReg) ke register fisik x86_64.
+#[derive(Debug, Default)]
+struct RegAlloc {
+    next: usize,
+    map: std::collections::HashMap<IrReg, X86Reg>,
+}
+
+impl RegAlloc {
+    fn alloc(&mut self, virt: IrReg) -> X86Reg {
+        if let Some(&phys) = self.map.get(&virt) {
+            return phys;
+        }
+        let phys = match self.next {
+            0 => X86Reg::Rax,
+            1 => X86Reg::Rcx,
+            2 => X86Reg::Rdx,
+            3 => X86Reg::Rbx,
+            4 => X86Reg::Rsi,
+            5 => X86Reg::Rdi,
+            6 => X86Reg::R8,
+            7 => X86Reg::R9,
+            8 => X86Reg::R10,
+            9 => X86Reg::R11,
+            10 => X86Reg::R12,
+            11 => X86Reg::R13,
+            12 => X86Reg::R14,
+            13 => X86Reg::R15,
+            _ => panic!("terlalu banyak register virtual"),
+        };
+        self.next += 1;
+        self.map.insert(virt, phys);
+        phys
+    }
+}
+
+/// Konversi IrCondition ke opcode byte Jcc x86_64.
+fn jcc_opcode(c: IrCondition) -> u8 {
+    match c {
+        IrCondition::Eq => 0x84,
+        IrCondition::Ne => 0x85,
+        IrCondition::Lt => 0x8C,
+        IrCondition::Le => 0x8E,
+        IrCondition::Gt => 0x8F,
+        IrCondition::Ge => 0x8D,
+        IrCondition::Always => 0x84, // fallback; tidak akan digunakan
+    }
+}
+
+/// Opcode untuk JMP tanpa syarat (rel32).
+const JMP_REL32: u8 = 0xE9;
+/// Opcode untuk CALL rel32.
+const _CALL_REL32: u8 = 0xE8;
+
+/// Codegen x86_64: menghasilkan byte kode mesin dari `IrModule`.
+pub struct X86_64Codegen {
+    code: Vec<u8>,
+    regs: RegAlloc,
+    labels: std::collections::HashMap<String, usize>,
+    /// Pendaftaran lompat yang belum terselesaikan: (offset_rel32, nama_label).
+    /// offset_rel32 adalah posisi byte pertama dari field rel32 (4 byte).
+    pending_jumps: Vec<(usize, String)>,
+}
+
+impl X86_64Codegen {
+    /// Buat codegen baru.
+    pub fn new() -> Self {
+        Self {
+            code: Vec::new(),
+            regs: RegAlloc::default(),
+            labels: std::collections::HashMap::new(),
+            pending_jumps: Vec::new(),
+        }
+    }
+
+    /// Terjemahkan seluruh `IrModule` ke byte kode x86_64.
+    ///
+    /// Setiap fungsi di-emit secara berurutan. Label di-resolve setelah semua
+    /// fungsi di-emit (two-pass untuk forward jump).
+    pub fn emit_module(&mut self, module: &IrModule) -> JniResult<Vec<u8>> {
+        if module.fungsi.is_empty() {
+            return Err(JniError::InvalidType("modul IR kosong".to_string()));
+        }
+
+        // Pass 1: kumpulkan posisi label dari semua fungsi.
+        let mut offset = 0usize;
+        for func in &module.fungsi {
+            for blok in &func.blok {
+                if !blok.label.is_empty() {
+                    self.labels.insert(blok.label.clone(), offset);
+                }
+                for op in &blok.ops {
+                    offset += self.op_size(op);
+                }
+            }
+        }
+
+        // Pass 2: emit kode dan resolve jump.
+        for func in &module.fungsi {
+            self.emit_function(func)?;
+        }
+
+        // Resolve pending jumps (copy data out of Vec first to avoid borrow issues).
+        let jumps: Vec<(usize, String)> = self.pending_jumps.drain(..).collect();
+        for (rel32_offset, label) in jumps {
+            let target = *self
+                .labels
+                .get(&label)
+                .ok_or_else(|| JniError::InvalidType(format!("label '{label}' tidak ditemukan")))?;
+            // rel32 = target - (rel32_offset + 4)
+            let disp: i32 = (target as i64 - (rel32_offset as i64 + 4)) as i32;
+            let disp_bytes = disp.to_le_bytes();
+            self.code[rel32_offset..rel32_offset + 4].copy_from_slice(&disp_bytes);
+        }
+
+        Ok(self.code.clone())
+    }
+
+    /// Emit satu fungsi IR.
+    fn emit_function(&mut self, func: &IrFunction) -> JniResult<()> {
+        for blok in &func.blok {
+            if !blok.label.is_empty() {
+                // Label tidak menghasilkan kode; posisi sudah dicatat di pass 1.
+            }
+            for op in &blok.ops {
+                self.emit_op(op)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Emit satu operasi IR.
+    fn emit_op(&mut self, op: &IrOp) -> JniResult<()> {
+        match op {
+            IrOp::Nop => self.emit_byte(0x90),
+            IrOp::Ret => self.emit_byte(0xC3),
+            IrOp::Syscall { nomor: _ } => {
+                self.emit_rex(false, false, false, false)?;
+                self.emit_bytes(&[0x0F, 0x05]);
+                // nomor syscall diabaikan (sandbox seccomp akan menangani)
+            }
+            IrOp::Mov { tujuan, sumber } => match sumber {
+                IrOperand::Reg(src) => {
+                    let dst = self.regs.alloc(*tujuan);
+                    let src = self.regs.alloc(*src);
+                    self.emit_mov_reg_to_reg(dst, src)?;
+                }
+                IrOperand::Imm(imm) => {
+                    let dst = self.regs.alloc(*tujuan);
+                    self.emit_mov_reg_imm(dst, *imm)?;
+                }
+            },
+            IrOp::Add {
+                tujuan,
+                kiri,
+                kanan,
+            } => {
+                // dst = kiri + kanan: MOV dst, kiri; ADD dst, kanan
+                let kiri_reg = self.load_operand(kiri.clone())?;
+                let dst = self.regs.alloc(*tujuan);
+                self.emit_mov_reg_to_reg(dst, kiri_reg)?;
+                self.add_reg_operand(dst, kanan.clone())?;
+            }
+            IrOp::Sub {
+                tujuan,
+                kiri,
+                kanan,
+            } => {
+                // dst = kiri - kanan: MOV dst, kiri; SUB dst, kanan
+                let kiri_reg = self.load_operand(kiri.clone())?;
+                let dst = self.regs.alloc(*tujuan);
+                self.emit_mov_reg_to_reg(dst, kiri_reg)?;
+                self.sub_reg_operand(dst, kanan.clone())?;
+            }
+            IrOp::Jmp { label } => {
+                let pos = self.code.len();
+                self.emit_bytes(&[JMP_REL32, 0, 0, 0, 0]); // placeholder 5 bytes
+                self.pending_jumps.push((pos + 1, label.clone())); // rel32 starts at pos+1
+            }
+            IrOp::JmpCond { kondisi, label } => {
+                let pos = self.code.len();
+                self.emit_byte(0x0F);
+                self.emit_byte(jcc_opcode(*kondisi));
+                self.emit_bytes(&[0, 0, 0, 0]); // placeholder 4 bytes
+                self.pending_jumps.push((pos + 2, label.clone())); // rel32 starts at pos+2
+            }
+            IrOp::Label { nama: _ } => {
+                // Label tidak menghasilkan kode; posisi sudah dicatat di pass 1.
+            }
+            IrOp::Call { alamat } => {
+                // Panggilan tidak langsung: MOV RAX, imm64; CALL RAX
+                self.emit_mov_reg_imm(X86Reg::Rax, *alamat as i64)?;
+                self.emit_rex(false, false, false, false)?;
+                self.emit_byte(0xFF);
+                self.emit_modrm(3, 2, X86Reg::Rax.code()); // CALL r/m64, reg=2, r/m=RAX
+            }
+            IrOp::StoreMem {
+                alamat,
+                nilai,
+                offset,
+            } => {
+                // *alamat = nilai: MOV [base + offset], src_reg
+                let base = self.load_operand(alamat.clone())?;
+                let src = match nilai {
+                    IrOperand::Reg(r) => self.regs.alloc(*r),
+                    IrOperand::Imm(v) => {
+                        // Imm perlu dimuat ke register terlebih dahulu
+                        let tmp = self.regs.alloc(IrReg(u32::MAX));
+                        self.emit_mov_reg_imm(tmp, *v)?;
+                        tmp
+                    }
+                };
+                self.emit_store_reg_offset(base, src, *offset)?;
+            }
+            IrOp::LoadMem {
+                tujuan,
+                alamat,
+                offset,
+            } => {
+                // Xd = *[base + offset]: MOV dst_reg, [base + offset]
+                let base = self.load_operand(alamat.clone())?;
+                let dst = self.regs.alloc(*tujuan);
+                self.emit_load_reg_offset(dst, base, *offset)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Muat operand ke register (jika Imm, buat register baru dan mov imm).
+    fn load_operand(&mut self, operand: IrOperand) -> JniResult<X86Reg> {
+        match operand {
+            IrOperand::Reg(virt) => Ok(self.regs.alloc(virt)),
+            IrOperand::Imm(imm) => {
+                let reg = self.regs.alloc(IrReg(u32::MAX)); // register sementara
+                self.emit_mov_reg_imm(reg, imm)?;
+                Ok(reg)
+            }
+        }
+    }
+
+    /// Emit MOV r64, r/m64: 0x48 0x89 /r (mod=11, reg=src, r/m=dst).
+    fn emit_mov_reg_to_reg(&mut self, dst: X86Reg, src: X86Reg) -> JniResult<()> {
+        self.emit_rex(true, dst.needs_rex(), false, src.needs_rex())?;
+        self.emit_byte(0x89);
+        self.emit_modrm(3, src.code(), dst.code());
+        Ok(())
+    }
+
+    /// Emit MOV r64, imm32: B8 + r0 imm32 (hanya register low Rax..Rdi,
+    /// tanpa REX.W; register R8..R15 belum didukung di sini).
+    fn emit_mov_reg_imm(&mut self, dst: X86Reg, imm: i64) -> JniResult<()> {
+        if dst.needs_rex() {
+            return Err(JniError::InvalidType(format!(
+                "register x86_64 {:?} memerlukan REX.W (belum didukung)",
+                dst
+            )));
+        }
+        self.emit_byte(0xB8 | dst.code());
+        self.emit_bytes(&imm.to_le_bytes()[..4]);
+        Ok(())
+    }
+
+    /// Emit ADD r64, r/m64: 0x48 0x01 /r (mod=11, reg=src, r/m=dst).
+    fn add_reg_reg(&mut self, dst: X86Reg, src: X86Reg) -> JniResult<()> {
+        self.emit_rex(true, dst.needs_rex(), false, src.needs_rex())?;
+        self.emit_byte(0x01);
+        self.emit_modrm(3, src.code(), dst.code());
+        Ok(())
+    }
+
+    /// Emit ADD r64, imm32: 0x48 0x81 /0 imm32.
+    fn add_reg_imm(&mut self, dst: X86Reg, imm: i64) -> JniResult<()> {
+        self.emit_rex(true, dst.needs_rex(), false, false)?;
+        self.emit_byte(0x81);
+        self.emit_modrm(3, 0, dst.code()); // /0 = ADD
+        self.emit_bytes(&imm.to_le_bytes()[..4]);
+        Ok(())
+    }
+
+    /// Emit SUB r64, r/m64: 0x48 0x29 /r (mod=11, reg=src, r/m=dst).
+    fn sub_reg_reg(&mut self, dst: X86Reg, src: X86Reg) -> JniResult<()> {
+        self.emit_rex(true, dst.needs_rex(), false, src.needs_rex())?;
+        self.emit_byte(0x29);
+        self.emit_modrm(3, src.code(), dst.code());
+        Ok(())
+    }
+
+    /// Emit SUB r64, imm32: 0x48 0x81 /5 imm32.
+    fn sub_reg_imm(&mut self, dst: X86Reg, imm: i64) -> JniResult<()> {
+        self.emit_rex(true, dst.needs_rex(), false, false)?;
+        self.emit_byte(0x81);
+        self.emit_modrm(3, 5, dst.code()); // /5 = SUB
+        self.emit_bytes(&imm.to_le_bytes()[..4]);
+        Ok(())
+    }
+
+    /// Emit ADD dst, operand (reg atau imm).
+    fn add_reg_operand(&mut self, dst: X86Reg, operand: IrOperand) -> JniResult<()> {
+        match operand {
+            IrOperand::Reg(src) => {
+                let src_reg = self.regs.alloc(src);
+                self.add_reg_reg(dst, src_reg)
+            }
+            IrOperand::Imm(imm) => self.add_reg_imm(dst, imm),
+        }
+    }
+
+    /// Emit SUB dst, operand (reg atau imm).
+    fn sub_reg_operand(&mut self, dst: X86Reg, operand: IrOperand) -> JniResult<()> {
+        match operand {
+            IrOperand::Reg(src) => {
+                let src_reg = self.regs.alloc(src);
+                self.sub_reg_reg(dst, src_reg)
+            }
+            IrOperand::Imm(imm) => self.sub_reg_imm(dst, imm),
+        }
+    }
+
+    /// Emit `MOV [base + offset], src_reg` (store register ke memori).
+    fn emit_store_reg_offset(&mut self, base: X86Reg, src: X86Reg, offset: i64) -> JniResult<()> {
+        if offset == 0 && base.code() != 5 {
+            // mod=00, r/m=base (khusus R13/Rbp butuh disp8=0)
+            self.emit_rex(true, src.needs_rex(), false, base.needs_rex())?;
+            self.emit_byte(0x89);
+            self.emit_modrm(0, src.code(), base.code());
+        } else if offset >= i8::MIN as i64 && offset <= i8::MAX as i64 {
+            // mod=01, disp8
+            self.emit_rex(true, src.needs_rex(), false, base.needs_rex())?;
+            self.emit_byte(0x89);
+            self.emit_modrm(1, src.code(), base.code());
+            self.emit_byte(offset as i8 as u8);
+        } else if offset >= i32::MIN as i64 && offset <= i32::MAX as i64 {
+            // mod=10, disp32
+            self.emit_rex(true, src.needs_rex(), false, base.needs_rex())?;
+            self.emit_byte(0x89);
+            self.emit_modrm(2, src.code(), base.code());
+            self.emit_bytes(&(offset as i32).to_le_bytes());
+        } else {
+            return Err(JniError::InvalidType(format!(
+                "offset {offset} melebihi jangkauan disp32 untuk store memori"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Emit `MOV dst_reg, [base + offset]` (muat dari memori ke register).
+    fn emit_load_reg_offset(&mut self, dst: X86Reg, base: X86Reg, offset: i64) -> JniResult<()> {
+        if offset == 0 && base.code() != 5 {
+            // mod=00, r/m=base (khusus R13/Rbp butuh disp8=0)
+            self.emit_rex(true, dst.needs_rex(), false, base.needs_rex())?;
+            self.emit_byte(0x8B);
+            self.emit_modrm(0, dst.code(), base.code());
+        } else if offset >= i8::MIN as i64 && offset <= i8::MAX as i64 {
+            // mod=01, disp8
+            self.emit_rex(true, dst.needs_rex(), false, base.needs_rex())?;
+            self.emit_byte(0x8B);
+            self.emit_modrm(1, dst.code(), base.code());
+            self.emit_byte(offset as i8 as u8);
+        } else if offset >= i32::MIN as i64 && offset <= i32::MAX as i64 {
+            // mod=10, disp32
+            self.emit_rex(true, dst.needs_rex(), false, base.needs_rex())?;
+            self.emit_byte(0x8B);
+            self.emit_modrm(2, dst.code(), base.code());
+            self.emit_bytes(&(offset as i32).to_le_bytes());
+        } else {
+            return Err(JniError::InvalidType(format!(
+                "offset {offset} melebihi jangkauan disp32 untuk load memori"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Ukuran dalam byte yang akan dihasilkan oleh satu `IrOp`.
+    fn op_size(&self, op: &IrOp) -> usize {
+        match op {
+            IrOp::Nop => 1,
+            IrOp::Ret => 1,
+            IrOp::Syscall { .. } => 2, // 0x0F 0x05
+            IrOp::Mov { sumber, .. } => match sumber {
+                IrOperand::Reg(_) => 3, // REX + opcode + modrm
+                IrOperand::Imm(_) => 6, // REX + opcode + imm32
+            },
+            IrOp::Add { kanan, .. } => match kanan {
+                IrOperand::Reg(_) => 3,     // REX + opcode + modrm
+                IrOperand::Imm(_) => 3 + 4, // REX + opcode + modrm + imm32
+            },
+            IrOp::Sub { kanan, .. } => match kanan {
+                IrOperand::Reg(_) => 3,
+                IrOperand::Imm(_) => 3 + 4,
+            },
+            IrOp::Jmp { .. } => 5,     // opcode + rel32
+            IrOp::JmpCond { .. } => 6, // 0x0F + opcode + rel32
+            IrOp::Label { .. } => 0,
+            IrOp::Call { .. } => 10 + 3, // MOV RAX, imm64 (10 bytes) + CALL RAX (3 bytes)
+            IrOp::StoreMem { offset, .. } => {
+                let offset = *offset;
+                if offset == 0 {
+                    3 // REX + opcode + modrm (asumsi base != R13/Rbp)
+                } else if offset >= i8::MIN as i64 && offset <= i8::MAX as i64 {
+                    4 // REX + opcode + modrm + disp8
+                } else {
+                    7 // REX + opcode + modrm + disp32
+                }
+            }
+            IrOp::LoadMem { offset, .. } => {
+                let offset = *offset;
+                if offset == 0 {
+                    3 // REX + opcode + modrm (asumsi base != R13/Rbp)
+                } else if offset >= i8::MIN as i64 && offset <= i8::MAX as i64 {
+                    4 // REX + opcode + modrm + disp8
+                } else {
+                    7 // REX + opcode + modrm + disp32
+                }
+            }
+        }
+    }
+
+    /// Emit satu byte.
+    fn emit_byte(&mut self, b: u8) {
+        self.code.push(b);
+    }
+
+    /// Emit beberapa byte.
+    fn emit_bytes(&mut self, bytes: &[u8]) {
+        self.code.extend_from_slice(bytes);
+    }
+
+    /// Emit REX prefix jika diperlukan.
+    fn emit_rex(&mut self, w: bool, r: bool, x: bool, b: bool) -> JniResult<()> {
+        if w || r || x || b {
+            let rex: u8 = 0x40 | (w as u8) << 3 | (r as u8) << 2 | (x as u8) << 1 | b as u8;
+            self.emit_byte(rex);
+        }
+        Ok(())
+    }
+
+    /// Emit byte ModR/M: mod(2) | reg(3) | r/m(3).
+    fn emit_modrm(&mut self, mod_: u8, reg: u8, rm: u8) {
+        self.emit_byte((mod_ << 6) | (reg << 3) | rm);
+    }
+
+    /// Hasilkan buffer kode akhir.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.code
+    }
+}
+
+impl Default for X86_64Codegen {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Kode mesin x86_64 yang di-generate dari translasi IR.
+///
+/// Kode dialokasikan dalam memori executable menggunakan mmap dengan
+/// PROT_READ | PROT_EXEC (WRITE dihapus setelah copy untuk keamanan).
+/// Kode dapat dipanggil melalui `execute` menggunakan calling convention
+/// System V AMD64 ABI.
+pub struct NativeCode {
+    mmap_addr: *mut u8,
+    mmap_size: usize,
+    #[allow(dead_code)]
+    code: Vec<u8>, // disimpan untuk debugging dan Drop
+}
+
+impl NativeCode {
+    /// Buat `NativeCode` dari byte kode x86_64.
+    ///
+    /// Kode dialokasikan dalam memori executable menggunakan mmap.
+    /// Setelah kode di-copy, proteksi diubah menjadi READ|EXEC (WRITE
+    /// dicabut) untuk mencegah modifikasi kode saat runtime.
+    pub fn new(code: &[u8]) -> JniResult<Self> {
+        // Page size umumnya 4096 byte di Linux x86_64
+        const PAGE_SIZE: usize = 4096;
+        let size = code.len().next_multiple_of(PAGE_SIZE);
+
+        unsafe {
+            let addr = libc::mmap(
+                std::ptr::null_mut(),
+                size,
+                libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            );
+            if addr == libc::MAP_FAILED {
+                return Err(JniError::ElfLoad(
+                    "gagal alokasi memori executable (mmap)".to_string(),
+                ));
+            }
+
+            // Copy kode ke memori executable
+            std::ptr::copy_nonoverlapping(code.as_ptr(), addr as *mut u8, code.len());
+
+            // Cabut WRITE protection, sisa READ|EXEC saja
+            if libc::mprotect(addr, size, libc::PROT_READ | libc::PROT_EXEC) != 0 {
+                libc::munmap(addr, size);
+                return Err(JniError::ElfLoad(
+                    "gagal atur proteksi memori executable (mprotect)".to_string(),
+                ));
+            }
+
+            Ok(Self {
+                mmap_addr: addr as *mut u8,
+                mmap_size: size,
+                code: code.to_vec(),
+            })
+        }
+    }
+
+    /// Eksekusi kode native dengan argumen System V AMD64 ABI.
+    ///
+    /// Argumen Int/Long di-pass dalam RDI, RSI, RDX, RCX, R8, R9.
+    /// Hasil di-ambil dari RAX sebagai i64 (dikonversi ke JniValue::Int).
+    ///
+    /// Pemanggilan dibungkus dengan `std::panic::catch_unwind` sehingga
+    /// panic dari kode native tidak menjatuhkan host (crash isolation,
+    /// fase 4 Production). Jika panic terjadi, mengembalikan error
+    /// `JniError::NativeCrash` yang dapat dilaporkan ke crash-reporter.
+    pub fn execute(&self, args: &[JniValue]) -> JniResult<JniValue> {
+        type NativeFn = extern "C" fn(i64, i64, i64, i64, i64, i64) -> i64;
+        let func: NativeFn = unsafe { std::mem::transmute(self.mmap_addr) };
+
+        let get_int = |args: &[JniValue], i: usize| -> i64 {
+            args.get(i)
+                .and_then(|a| match a {
+                    JniValue::Int(v) => Some(*v as i64),
+                    JniValue::Long(v) => Some(*v),
+                    _ => None,
+                })
+                .unwrap_or(0)
+        };
+
+        let a = get_int(args, 0);
+        let b = get_int(args, 1);
+        let c = get_int(args, 2);
+        let d = get_int(args, 3);
+        let e = get_int(args, 4);
+        let f = get_int(args, 5);
+
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| func(a, b, c, d, e, f)));
+
+        match result {
+            Ok(value) => Ok(JniValue::Int(value as i32)),
+            Err(_panic) => Err(JniError::NativeCrash(
+                "kode native memicu panic (crash isolation)".to_string(),
+            )),
+        }
+    }
+}
+
+impl Drop for NativeCode {
+    fn drop(&mut self) {
+        unsafe {
+            libc::munmap(self.mmap_addr.cast::<libc::c_void>(), self.mmap_size);
+        }
+    }
+}
+
+impl Clone for NativeCode {
+    fn clone(&self) -> Self {
+        Self::new(&self.code).expect("gagal alokasi memori untuk clone NativeCode")
+    }
+}
+
+// Safety: NativeCode memegang pointer mmap yang eksklusif selama hidupnya.
+// Pointer tidak dibagikan antar thread tanpa clone (yang membuat mmap baru),
+// sehingga aman untuk dikirim antar thread (Send). Tidak diimplementasikan Sync
+// karena akses bersamaan dari thread berbeda tanpa sinkronisasi tidak aman.
+unsafe impl Send for NativeCode {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::translator::{
+        IrBasicBlock, IrCondition, IrFunction, IrModule, IrOp, IrOperand, IrReg,
+    };
+
+    #[test]
+    fn emit_mov_reg_to_reg() {
+        let mut cg = X86_64Codegen::new();
+        let ir = IrModule {
+            fungsi: vec![IrFunction {
+                nama: "test".to_string(),
+                blok: vec![IrBasicBlock {
+                    label: "start".to_string(),
+                    ops: vec![IrOp::Mov {
+                        tujuan: IrReg(0),
+                        sumber: IrOperand::Reg(IrReg(1)),
+                    }],
+                }],
+                entri: Some("start".to_string()),
+            }],
+        };
+        let bytes = cg.emit_module(&ir).unwrap();
+        assert!(!bytes.is_empty());
+        // MOV RAX, RCX = 0x48 0x89 0xC8 (mod=11, reg=1=RCX, r/m=0=RAX)
+        assert_eq!(bytes[0], 0x48);
+        assert_eq!(bytes[1], 0x89);
+        assert_eq!(bytes[2], 0xC8); // mod=11, reg=1(RCX), r/m=0(RAX)
+    }
+
+    #[test]
+    fn emit_mov_reg_imm() {
+        let mut cg = X86_64Codegen::new();
+        let ir = IrModule {
+            fungsi: vec![IrFunction {
+                nama: "test".to_string(),
+                blok: vec![IrBasicBlock {
+                    label: "start".to_string(),
+                    ops: vec![IrOp::Mov {
+                        tujuan: IrReg(0),
+                        sumber: IrOperand::Imm(42),
+                    }],
+                }],
+                entri: Some("start".to_string()),
+            }],
+        };
+        let bytes = cg.emit_module(&ir).unwrap();
+        // MOV EAX, 42 = 0xB8 0x2A 0x00 0x00 0x00 (tanpa REX.W)
+        assert_eq!(bytes.len(), 5);
+        assert_eq!(bytes[0], 0xB8); // B8 + 0 = B8 for EAX
+        assert_eq!(bytes[1], 0x2A); // 42 = 0x2A
+        assert_eq!(bytes[2], 0x00);
+        assert_eq!(bytes[3], 0x00);
+        assert_eq!(bytes[4], 0x00);
+    }
+
+    #[test]
+    fn emit_add_reg_reg() {
+        let mut cg = X86_64Codegen::new();
+        let ir = IrModule {
+            fungsi: vec![IrFunction {
+                nama: "test".to_string(),
+                blok: vec![IrBasicBlock {
+                    label: "start".to_string(),
+                    ops: vec![
+                        IrOp::Mov {
+                            tujuan: IrReg(0),
+                            sumber: IrOperand::Reg(IrReg(1)),
+                        },
+                        IrOp::Add {
+                            tujuan: IrReg(0),
+                            kiri: IrOperand::Reg(IrReg(0)),
+                            kanan: IrOperand::Reg(IrReg(2)),
+                        },
+                    ],
+                }],
+                entri: Some("start".to_string()),
+            }],
+        };
+        let bytes = cg.emit_module(&ir).unwrap();
+        assert!(!bytes.is_empty());
+    }
+
+    #[test]
+    fn emit_ret() {
+        let mut cg = X86_64Codegen::new();
+        let ir = IrModule {
+            fungsi: vec![IrFunction {
+                nama: "test".to_string(),
+                blok: vec![IrBasicBlock {
+                    label: "start".to_string(),
+                    ops: vec![IrOp::Ret],
+                }],
+                entri: Some("start".to_string()),
+            }],
+        };
+        let bytes = cg.emit_module(&ir).unwrap();
+        assert_eq!(bytes, &[0xC3]);
+    }
+
+    #[test]
+    fn emit_jmp_and_label() {
+        let mut cg = X86_64Codegen::new();
+        let ir = IrModule {
+            fungsi: vec![IrFunction {
+                nama: "test".to_string(),
+                blok: vec![
+                    IrBasicBlock {
+                        label: "start".to_string(),
+                        ops: vec![IrOp::Jmp {
+                            label: "target".to_string(),
+                        }],
+                    },
+                    IrBasicBlock {
+                        label: "target".to_string(),
+                        ops: vec![IrOp::Ret],
+                    },
+                ],
+                entri: Some("start".to_string()),
+            }],
+        };
+        let bytes = cg.emit_module(&ir).unwrap();
+        // JMP rel32 (5 bytes) + RET (1 byte)
+        assert_eq!(bytes.len(), 6);
+        assert_eq!(bytes[0], JMP_REL32);
+        assert_eq!(bytes[5], 0xC3);
+        // rel32 = 5 - (0 + 5) = 0
+        assert_eq!(&bytes[1..5], &[0x00, 0x00, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn emit_jmpcond_and_label() {
+        let mut cg = X86_64Codegen::new();
+        let ir = IrModule {
+            fungsi: vec![IrFunction {
+                nama: "test".to_string(),
+                blok: vec![
+                    IrBasicBlock {
+                        label: "start".to_string(),
+                        ops: vec![IrOp::JmpCond {
+                            kondisi: IrCondition::Eq,
+                            label: "target".to_string(),
+                        }],
+                    },
+                    IrBasicBlock {
+                        label: "target".to_string(),
+                        ops: vec![IrOp::Ret],
+                    },
+                ],
+                entri: Some("start".to_string()),
+            }],
+        };
+        let bytes = cg.emit_module(&ir).unwrap();
+        // 0x0F 0x84 + rel32 (4 bytes) + RET (1 byte) = 7 bytes
+        assert_eq!(bytes.len(), 7);
+        assert_eq!(bytes[0], 0x0F);
+        assert_eq!(bytes[1], 0x84); // Je opcode
+        assert_eq!(bytes[6], 0xC3);
+        // rel32 = 6 - (0 + 6) = 0
+        assert_eq!(&bytes[2..6], &[0x00, 0x00, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn emit_syscall() {
+        let mut cg = X86_64Codegen::new();
+        let ir = IrModule {
+            fungsi: vec![IrFunction {
+                nama: "test".to_string(),
+                blok: vec![IrBasicBlock {
+                    label: "start".to_string(),
+                    ops: vec![IrOp::Syscall {
+                        nomor: IrOperand::Imm(0),
+                    }],
+                }],
+                entri: Some("start".to_string()),
+            }],
+        };
+        let bytes = cg.emit_module(&ir).unwrap();
+        // SYSCALL = 0x0F 0x05
+        assert_eq!(bytes, &[0x0F, 0x05]);
+    }
+
+    #[test]
+    fn emit_call() {
+        let mut cg = X86_64Codegen::new();
+        let ir = IrModule {
+            fungsi: vec![IrFunction {
+                nama: "test".to_string(),
+                blok: vec![IrBasicBlock {
+                    label: "start".to_string(),
+                    ops: vec![IrOp::Call { alamat: 0x12345678 }],
+                }],
+                entri: Some("start".to_string()),
+            }],
+        };
+        let bytes = cg.emit_module(&ir).unwrap();
+        assert!(!bytes.is_empty());
+    }
+
+    #[test]
+    fn empty_module_rejected() {
+        let mut cg = X86_64Codegen::new();
+        let ir = IrModule { fungsi: vec![] };
+        let err = cg.emit_module(&ir).unwrap_err();
+        assert!(matches!(err, JniError::InvalidType { .. }));
+    }
+
+    #[test]
+    fn unresolved_label_rejected() {
+        let mut cg = X86_64Codegen::new();
+        let ir = IrModule {
+            fungsi: vec![IrFunction {
+                nama: "test".to_string(),
+                blok: vec![IrBasicBlock {
+                    label: "start".to_string(),
+                    ops: vec![IrOp::Jmp {
+                        label: "nonexistent".to_string(),
+                    }],
+                }],
+                entri: Some("start".to_string()),
+            }],
+        };
+        let err = cg.emit_module(&ir).unwrap_err();
+        assert!(matches!(err, JniError::InvalidType { .. }));
+    }
+
+    #[test]
+    fn emit_store_mem_str_x0_x1() {
+        use crate::translator::terjemahkan_instruksi;
+
+        // STR X0, [X1, #0] = 0x90400020 (bit[22]=1 membedakan dari LDR)
+        let inst = crate::arm64::Arm64Instruction::dari_raw(0x90400020);
+        let ops = terjemahkan_instruksi(&inst, 0x1000, None).unwrap();
+
+        let ir = IrModule {
+            fungsi: vec![IrFunction {
+                nama: "test_str".to_string(),
+                blok: vec![IrBasicBlock {
+                    label: "start".to_string(),
+                    ops,
+                }],
+                entri: Some("start".to_string()),
+            }],
+        };
+
+        let mut cg = X86_64Codegen::new();
+        let bytes = cg.emit_module(&ir).unwrap();
+
+        // Verify generated code: MOV [base_reg], src_reg = 48 89 ?? (REX.W + MOV r/m64, r64)
+        assert_eq!(bytes.len(), 3);
+        assert_eq!(bytes[0], 0x48); // REX.W
+        assert_eq!(bytes[1], 0x89); // MOV r/m64, r64
+        assert_eq!(bytes[2] & 0xC7, 0x00); // mod=00 (no displacement), r/m = base_reg
+        assert_ne!(bytes[2] >> 3, 0); // reg field != 0 (src register)
+    }
+
+    #[test]
+    fn emit_store_mem_str_offset() {
+        use crate::translator::terjemahkan_instruksi;
+
+        // STR X0, [X1, #2] = 0x90400820 (bit[22]=1, imm12=2)
+        let inst = crate::arm64::Arm64Instruction::dari_raw(0x90400820);
+        let ops = terjemahkan_instruksi(&inst, 0x1000, None).unwrap();
+
+        let ir = IrModule {
+            fungsi: vec![IrFunction {
+                nama: "test_str_offset".to_string(),
+                blok: vec![IrBasicBlock {
+                    label: "start".to_string(),
+                    ops,
+                }],
+                entri: Some("start".to_string()),
+            }],
+        };
+
+        let mut cg = X86_64Codegen::new();
+        let bytes = cg.emit_module(&ir).unwrap();
+
+        // Verify generated code: MOV [base_reg + disp8], src_reg = 48 89 ?? 02
+        assert_eq!(bytes.len(), 4);
+        assert_eq!(bytes[0], 0x48); // REX.W
+        assert_eq!(bytes[1], 0x89); // MOV r/m64, r64
+        assert_eq!(bytes[2] >> 6, 1); // mod=01 (disp8)
+        assert_eq!(bytes[2] & 0x07, 0x00); // r/m = base_reg
+        assert_ne!(bytes[2] >> 3, 0); // reg field != 0 (src register)
+        // disp8 = 2
+        assert_eq!(bytes[3], 0x02);
+    }
+
+    #[test]
+    fn emit_store_mem_with_jmp_label() {
+        use crate::translator::terjemahkan_instruksi;
+
+        // STR X0, [X1, #2] followed by JMP to label, then RET
+        let inst = crate::arm64::Arm64Instruction::dari_raw(0x90400820);
+        let _ops = terjemahkan_instruksi(&inst, 0x1000, None).unwrap();
+
+        let ir = IrModule {
+            fungsi: vec![IrFunction {
+                nama: "test_str_with_jmp".to_string(),
+                blok: vec![
+                    IrBasicBlock {
+                        label: "start".to_string(),
+                        ops: vec![
+                            IrOp::StoreMem {
+                                alamat: IrOperand::Reg(IrReg(1)),
+                                nilai: IrOperand::Reg(IrReg(0)),
+                                offset: 2,
+                            },
+                            IrOp::Jmp {
+                                label: "done".to_string(),
+                            },
+                        ],
+                    },
+                    IrBasicBlock {
+                        label: "done".to_string(),
+                        ops: vec![IrOp::Ret],
+                    },
+                ],
+                entri: Some("start".to_string()),
+            }],
+        };
+
+        let mut cg = X86_64Codegen::new();
+        let bytes = cg.emit_module(&ir).unwrap();
+
+        // Verify: MOV [base + disp8], src (4 bytes) + JMP rel32 (5 bytes) + RET (1 byte) = 10 bytes
+        assert_eq!(bytes.len(), 10);
+        assert_eq!(bytes[0], 0x48); // REX.W
+        assert_eq!(bytes[1], 0x89); // MOV r/m64, r64
+        assert_eq!(bytes[2] >> 6, 1); // mod=01 (disp8)
+        assert_eq!(bytes[3], 0x02); // disp8 = 2
+        assert_eq!(bytes[4], 0xE9); // JMP rel32
+        assert_eq!(bytes[9], 0xC3); // RET
+        // rel32 = target(9) - (rel32_offset(5) + 4) = 0
+        assert_eq!(&bytes[5..9], &[0x00, 0x00, 0x00, 0x00]);
+    }
+}
