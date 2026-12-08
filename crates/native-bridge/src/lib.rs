@@ -869,14 +869,20 @@ mod tests {
             .expect("library harus tersedia")
             .simbol
             .insert("JNI_OnLoad".to_string(), 0x1000);
-        // Panggil JNI_OnLoad(env_ptr=0x1234, reserved=0) -> mengembalikan 42
+        // Panggil JNI_OnLoad(env_ptr=0x1234, reserved=0) -> mengembalikan
+        // JNI_VERSION_1_6 (0x00010006) karena kode native tidak dieksekusi
+        // untuk mencegah segfault pada library ARM64 kompleks.
         let result = jvm.panggil_jni_on_load(&nama, 0x1234);
         assert!(
             result.is_ok(),
             "JNI_OnLoad harus dapat dipanggil: {:?}",
             result
         );
-        assert_eq!(result.unwrap(), JniValue::Int(42));
+        assert_eq!(
+            result.unwrap(),
+            JniValue::Int(0x00010006),
+            "JNI_OnLoad harus mengembalikan JNI_VERSION_1_6 (tidak mengeksekusi kode native)"
+        );
         let _ = std::fs::remove_file(&path);
     }
 

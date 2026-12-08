@@ -156,10 +156,8 @@ pub fn inspect_apk(path: &Path) -> Result<ApkReport, LoaderError> {
     // dengan berkas .so yang ditemukan di direktori lib/<abi>/ dalam arsip ZIP.
     // Beberapa APK (termasuk game Unity) mempraktori library native di lib/
     // tanpa mendeklarasikannya di manifest, sehingga pemindaian ZIP diperlukan.
-    let mut native_libraries: Vec<String> = apk
-        .get_native_libraries()
-        .map(|s| s.to_string())
-        .collect();
+    let mut native_libraries: Vec<String> =
+        apk.get_native_libraries().map(|s| s.to_string()).collect();
     native_libraries.extend(native_libraries_from_zip(&apk));
     native_libraries.sort();
     native_libraries.dedup();
@@ -305,9 +303,7 @@ fn is_dex_entry_name(name: &str) -> bool {
 /// `lib/<abi>/`. Mengembalikan daftar path entri (mis. `lib/arm64-v8a/libunity.so`).
 fn native_libraries_from_zip(apk: &Apk) -> Vec<String> {
     apk.namelist()
-        .filter(|name| {
-            name.starts_with("lib/") && name.ends_with(".so")
-        })
+        .filter(|name| name.starts_with("lib/") && name.ends_with(".so"))
         .map(|s| s.to_string())
         .collect()
 }
