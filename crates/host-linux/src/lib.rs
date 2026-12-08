@@ -1,5 +1,6 @@
 #![recursion_limit = "256"]
 
+use arunika_graphics_engine::Bitmap;
 use arunika_sandbox_manager::{
     AssetSource, AuditOutcome, ConfinedFileSystem, ConfinedRoot, MAX_APP_FILE_BYTES,
     MAX_ASSET_BYTES, SandboxAudit, SandboxError, asset_children, validate_asset_name,
@@ -10,6 +11,20 @@ use thiserror::Error;
 
 mod renderer;
 pub use renderer::{CudaRenderer, RendererBackend, WgpuRenderer, pilih_backend};
+
+mod egl_bridge;
+pub use egl_bridge::LinuxGlesBridge;
+
+mod seccomp_sandbox;
+pub use seccomp_sandbox::{SeccompMode, SeccompSandbox};
+
+mod window_backend;
+pub use window_backend::{
+    WindowBackend, WindowBackendError, pilih_backend as pilih_window_backend,
+};
+
+mod input;
+pub use input::{InputDispatcher, InputEvent};
 
 #[derive(Debug, Error)]
 pub enum HostLinuxError {
@@ -39,12 +54,19 @@ pub struct LinuxPlatformCapabilities {
 }
 
 impl LinuxPlatformCapabilities {
+    /// Kapabilitas platform Linux saat ini berdasarkan backend yang
+    /// benar-benar terkompilasi dan tersedia di runtime. Coba inisialisasi
+    /// wgpu untuk mendeteksi GPU; bila gagal, laporkan "cpu" sebagai fallback.
     pub fn current() -> Self {
+        let graphics_backend = match crate::renderer::WgpuRenderer::baru() {
+            Ok(_) => "wgpu".into(),
+            Err(_) => "cpu".into(),
+        };
         Self {
-            window_backend: "belum-diimplementasi".into(),
-            input_backend: "belum-diimplementasi".into(),
-            audio_backend: "belum-diimplementasi".into(),
-            graphics_backend: "belum-diimplementasi".into(),
+            window_backend: "minifb".into(),
+            input_backend: "minifb".into(),
+            audio_backend: "command".into(),
+            graphics_backend,
         }
     }
 }
@@ -561,7 +583,8 @@ impl HostWindow {
     }
 
     /// Presentasikan frame. Frame harus sesuai ukuran jendela agar tidak
-    /// terjadi distorsi diam-diam.
+    /// terjadi distorsi diam-diam. Frame disimpan ke offscreen surface untuk
+    /// inspeksi pelaporan.
     pub fn present(
         &mut self,
         bitmap: &arunika_graphics_engine::Bitmap,
@@ -574,6 +597,22 @@ impl HostWindow {
         }
         self.surface.present(bitmap)
     }
+}
+
+/// Konversi Bitmap RGBA ke buffer RGB (u32) untuk window host (minifb).
+///
+/// Setiap piksel [R, G, B, A] diubah menjadi 0x00RRGGBB (format default
+/// minifb). Kanal alpha dibuang karena minifb Format::Rgb tidak menggunakannya.
+/// Fungsi ini dipisah dari `present` agar dapat diuji tanpa display server.
+pub fn konversi_bitmap_ke_rgb(bitmap: &Bitmap) -> Vec<u32> {
+    let mut buffer = Vec::with_capacity((bitmap.lebar as usize) * (bitmap.tinggi as usize));
+    for chunk in bitmap.piksel.as_chunks::<4>().0 {
+        let r = u32::from(chunk[0]);
+        let g = u32::from(chunk[1]);
+        let b = u32::from(chunk[2]);
+        buffer.push((r << 16) | (g << 8) | b);
+    }
+    buffer
 }
 
 /// Backend jendela host nyata (X11/Wayland) berbasis minifb.
@@ -680,6 +719,68 @@ impl MinifbWindow {
         Ok(presented)
     }
 
+    /// Kode tombol Android yang sedang ditekan pada jendela host.
+    ///
+    /// Memetakan kunci minifb ke kode tombol Android agar CLI dapat
+    /// mengirimkan input ke interpreter tanpa mengenal detail minifb.
+    pub fn android_key_codes_pressed(&self) -> Vec<i32> {
+        self.keys_pressed()
+            .into_iter()
+            .filter_map(Self::minifb_key_to_android)
+            .collect()
+    }
+
+    fn minifb_key_to_android(key: minifb::Key) -> Option<i32> {
+        match key {
+            minifb::Key::Escape => Some(4),     // KEYCODE_BACK
+            minifb::Key::Enter => Some(66),     // KEYCODE_ENTER
+            minifb::Key::Backspace => Some(67), // KEYCODE_DEL
+            minifb::Key::Tab => Some(61),       // KEYCODE_TAB
+            minifb::Key::Space => Some(62),     // KEYCODE_SPACE
+            minifb::Key::Left => Some(21),      // KEYCODE_DPAD_LEFT
+            minifb::Key::Right => Some(22),     // KEYCODE_DPAD_RIGHT
+            minifb::Key::Up => Some(19),        // KEYCODE_DPAD_UP
+            minifb::Key::Down => Some(20),      // KEYCODE_DPAD_DOWN
+            minifb::Key::Key0 => Some(7),       // KEYCODE_0
+            minifb::Key::Key1 => Some(8),       // KEYCODE_1
+            minifb::Key::Key2 => Some(9),       // KEYCODE_2
+            minifb::Key::Key3 => Some(10),      // KEYCODE_3
+            minifb::Key::Key4 => Some(11),      // KEYCODE_4
+            minifb::Key::Key5 => Some(12),      // KEYCODE_5
+            minifb::Key::Key6 => Some(13),      // KEYCODE_6
+            minifb::Key::Key7 => Some(14),      // KEYCODE_7
+            minifb::Key::Key8 => Some(15),      // KEYCODE_8
+            minifb::Key::Key9 => Some(16),      // KEYCODE_9
+            minifb::Key::A => Some(29),         // KEYCODE_A
+            minifb::Key::B => Some(30),         // KEYCODE_B
+            minifb::Key::C => Some(31),         // KEYCODE_C
+            minifb::Key::D => Some(32),         // KEYCODE_D
+            minifb::Key::E => Some(33),         // KEYCODE_E
+            minifb::Key::F => Some(34),         // KEYCODE_F
+            minifb::Key::G => Some(35),         // KEYCODE_G
+            minifb::Key::H => Some(36),         // KEYCODE_H
+            minifb::Key::I => Some(37),         // KEYCODE_I
+            minifb::Key::J => Some(38),         // KEYCODE_J
+            minifb::Key::K => Some(39),         // KEYCODE_K
+            minifb::Key::L => Some(40),         // KEYCODE_L
+            minifb::Key::M => Some(41),         // KEYCODE_M
+            minifb::Key::N => Some(42),         // KEYCODE_N
+            minifb::Key::O => Some(43),         // KEYCODE_O
+            minifb::Key::P => Some(44),         // KEYCODE_P
+            minifb::Key::Q => Some(45),         // KEYCODE_Q
+            minifb::Key::R => Some(46),         // KEYCODE_R
+            minifb::Key::S => Some(47),         // KEYCODE_S
+            minifb::Key::T => Some(48),         // KEYCODE_T
+            minifb::Key::U => Some(49),         // KEYCODE_U
+            minifb::Key::V => Some(50),         // KEYCODE_V
+            minifb::Key::W => Some(51),         // KEYCODE_W
+            minifb::Key::X => Some(52),         // KEYCODE_X
+            minifb::Key::Y => Some(53),         // KEYCODE_Y
+            minifb::Key::Z => Some(54),         // KEYCODE_Z
+            _ => None,
+        }
+    }
+
     pub fn present(
         &mut self,
         bitmap: &arunika_graphics_engine::Bitmap,
@@ -690,16 +791,31 @@ impl MinifbWindow {
                 bitmap.lebar, bitmap.tinggi, self.width, self.height
             )));
         }
-        let mut buffer = Vec::with_capacity((self.width * self.height) as usize);
-        for chunk in bitmap.piksel.as_chunks::<4>().0 {
-            let color =
-                (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
-            buffer.push(color);
+        let expected = (bitmap.lebar as usize)
+            .checked_mul(bitmap.tinggi as usize)
+            .and_then(|p| p.checked_mul(4))
+            .ok_or_else(|| {
+                HostLinuxError::WindowNotReady(format!(
+                    "ukuran frame {}x{} overflow",
+                    bitmap.lebar, bitmap.tinggi
+                ))
+            })?;
+        if bitmap.piksel.len() != expected {
+            return Err(HostLinuxError::WindowNotReady(format!(
+                "frame {}x{} memiliki {} byte, seharusnya {}",
+                bitmap.lebar,
+                bitmap.tinggi,
+                bitmap.piksel.len(),
+                expected
+            )));
         }
+        // Kirim frame ke window host nyata melalui minifb (update_with_buffer)
+        // menggunakan buffer ARGB yang dikonversi dari bitmap RGBA.
+        let buffer = konversi_bitmap_ke_rgb(bitmap);
         self.window
-            .update_with_buffer(&buffer, self.width as usize, self.height as usize)
+            .update_with_buffer(&buffer, bitmap.lebar as usize, bitmap.tinggi as usize)
             .map_err(|error| {
-                HostLinuxError::WindowNotReady(format!("gagal mempresentasikan frame: {error}"))
+                HostLinuxError::WindowNotReady(format!("gagal mengirim frame ke window: {error}"))
             })?;
         Ok(())
     }
@@ -864,10 +980,16 @@ mod tests {
     use arunika_sandbox_manager::{AssetSource, ConfinedFileSystem};
 
     #[test]
-    fn current_menyatakan_belum_implementasi() {
+    fn current_menyatakan_backend_yang_tersedia() {
         let caps = LinuxPlatformCapabilities::current();
-        assert_eq!(caps.window_backend, "belum-diimplementasi");
-        assert_eq!(caps.graphics_backend, "belum-diimplementasi");
+        assert_eq!(caps.window_backend, "minifb");
+        assert_eq!(caps.input_backend, "minifb");
+        assert_eq!(caps.audio_backend, "command");
+        assert!(
+            caps.graphics_backend == "cpu" || caps.graphics_backend == "wgpu",
+            "graphics_backend harus 'cpu' atau 'wgpu', ditemukan: {}",
+            caps.graphics_backend
+        );
     }
 
     #[test]
@@ -958,7 +1080,36 @@ mod tests {
 #[cfg(test)]
 mod host_surface_tests {
     use super::OffscreenSurface;
+    use super::konversi_bitmap_ke_rgb;
     use arunika_graphics_engine::Bitmap;
+
+    #[test]
+    fn konversi_bitmap_ke_rgb_mengubah_rgba_ke_rgb() {
+        // Piksel: [R, G, B, A] = [0x11, 0x22, 0x33, 0xFF] -> 0x00112233
+        let mut bitmap = Bitmap::baru(1, 1, 1).expect("bitmap valid");
+        bitmap.piksel.copy_from_slice(&[0x11, 0x22, 0x33, 0xFF]);
+        let buffer = konversi_bitmap_ke_rgb(&bitmap);
+        assert_eq!(buffer.len(), 1);
+        assert_eq!(buffer[0], 0x00112233);
+    }
+
+    #[test]
+    fn konversi_bitmap_ke_rgb_banyak_piksel() {
+        // 2x2: baris 0 merah, baris 1 hijau
+        let mut bitmap = Bitmap::baru(1, 2, 2).expect("bitmap valid");
+        bitmap.piksel.copy_from_slice(&[
+            0xFF, 0x00, 0x00, 0xFF, // 0,0 merah
+            0x00, 0xFF, 0x00, 0xFF, // 1,0 hijau
+            0x00, 0x00, 0xFF, 0xFF, // 0,1 biru
+            0x00, 0x00, 0x00, 0x00, // 1,1 transparan hitam
+        ]);
+        let buffer = konversi_bitmap_ke_rgb(&bitmap);
+        assert_eq!(buffer.len(), 4);
+        assert_eq!(buffer[0], 0x00FF0000);
+        assert_eq!(buffer[1], 0x0000FF00);
+        assert_eq!(buffer[2], 0x000000FF);
+        assert_eq!(buffer[3], 0x00000000);
+    }
 
     #[test]
     fn offscreen_surface_menolak_bitmap_tidak_konsisten() {

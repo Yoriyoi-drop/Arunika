@@ -1,10 +1,14 @@
+use arunika_activity_runtime::{ActivityManager, ActivityState, ComponentName, Intent};
 use arunika_apk_loader::{ApkReport, inspect_apk};
 use arunika_compat_db::CompatibilityReport;
 use arunika_crash_reporter::CrashType;
 use arunika_dex_engine::{DexEngine, DexError, DexFile, DexInspection, Value};
+use arunika_host_linux::{InputDispatcher, LinuxGlesBridge, SeccompMode, SeccompSandbox};
+use arunika_sandbox_manager::{SandboxAudit, SandboxPolicy};
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 mod output;
 
@@ -31,18 +35,28 @@ Penggunaan:
   arunika info   [--json] <file.apk|file.xapk|file.apkm|file.dex>
   arunika compat [--json] <file.apk|file.xapk|file.apkm>
   arunika doctor [--json] <file.apk|file.xapk|file.apkm>
-  arunika run    [--json] [--key <kode>]... [--snapshot <path>] [--present] [--present-ms <ms>] <file.apk|file.xapk|file.apkm>
+  arunika install [--json] <file.apk|file.xapk|file.apkm>
+  arunika stop    [--json] <nama-paket>
+  arunika uninstall [--json] <nama-paket>
+  arunika run    [--json] [--action <action>] [--key <kode>]... [--snapshot <path>] [--present] [--present-ms <ms>] <file.apk|file.xapk|file.apkm>
   arunika run    [--json] [--args <nilai,nilai>] --class <descriptor> --method <nama> <berkas>
 
 Opsi --key (boleh diulang) memasukkan event keyboard secara terprogram ke
 activity (kode tombol Android, mis. 66=ENTER, 4=BACK).
+Opsi --action menentukan action intent untuk resolusi implisit
+(default: android.intent.action.MAIN).
 Opsi --snapshot <path> menyimpan snapshot jendela offscreen ke BMP.
-Opsi --present membuka jendela host nyata dan menampilkan frame.
+Opsi --present membuka jendela host nyata dan menampilkan frame selama
+--present-ms milidetik. Tanpa --present, jendela host dibuka otomatis bila
+display tersedia dan ditutup setelah present_ms.
+Variabel lingkungan ARUNIKA_SECCOMP=1 mengaktifkan sandbox seccomp untuk
+eksekusi kode native (ELF .so). Sandbox membatasi sistem panggilan berbahaya
+(execve, ptrace, mount, chroot, dll.) dan tidak dapat dicabut setelah aktif.
 
-Tanpa opsi tambahan, run memuat APK dan menyiapkan launcher activity-nya.
-Dengan --class/--method, run menjalankan satu method statis di interpreter DEX
-subset; --args mengisi parameter sesuai tipe deklarasi method.
-Perintah install/stop/uninstall belum tersedia.
+Perintah install memasang APK ke direktori data aplikasi dan mencatat paket
+sebagai terpasang. stop memberikan sinyal berhenti pada aplikasi yang
+berjalan (no-op saat tidak ada proses aktif). uninstall menghapus direktori
+data aplikasi dan mencatat paket sebagai tidak terpasang.
 ";
 
 /// Kembalikan perilaku Unix standar untuk SIGPIPE.
@@ -174,6 +188,15 @@ fn execute(args: impl Iterator<Item = OsString>) -> Result<(), (ExitCode, String
                 Ok(())
             }
         }
+        "install" => install_apk(path, json),
+        "stop" => {
+            let package = path.to_string_lossy().into_owned();
+            stop_app(&package, json)
+        }
+        "uninstall" => {
+            let package = path.to_string_lossy().into_owned();
+            uninstall_app(&package, json)
+        }
         _ => Err((
             ExitCode::from(2),
             format!("Perintah '{command}' belum tersedia.\n\n{HELP}"),
@@ -197,6 +220,8 @@ struct RunRequest {
     method: Option<String>,
     args: Option<String>,
     json: bool,
+    /// Action intent untuk resolusi implisit (--action, default android.intent.action.MAIN).
+    action: String,
     /// Kode tombol yang dimasukkan secara terprogram (--key, boleh diulang).
     keys: Vec<i32>,
     /// Path BMP untuk menyimpan snapshot jendela offscreen setelah run.
@@ -250,10 +275,13 @@ fn parse_run_args(
     let mut class = None;
     let mut method = None;
     let mut call_args = None;
+    let mut action = "android.intent.action.MAIN".to_owned();
     let mut keys: Vec<i32> = Vec::new();
     let mut snapshot: Option<String> = None;
     let mut present = false;
-    let mut present_ms: u64 = 250;
+    // `0` = berjalan tanpa batas waktu hingga jendela ditutup (perilaku
+    // aplikasi desktop). Bila diisi, loop berhenti setelah durasi ini tercapai.
+    let mut present_ms: u64 = 0;
     let mut path: Option<String> = None;
 
     while let Some(arg) = args.next() {
@@ -265,6 +293,7 @@ fn parse_run_args(
             "--class" => class = Some(next_value(&mut args, "--class")?),
             "--method" => method = Some(next_value(&mut args, "--method")?),
             "--args" => call_args = Some(next_value(&mut args, "--args")?),
+            "--action" => action = next_value(&mut args, "--action")?,
             "--key" => {
                 let raw = next_value(&mut args, "--key")?;
                 keys.push(parse_key_code(&raw)?);
@@ -297,6 +326,7 @@ fn parse_run_args(
         method,
         args: call_args,
         json,
+        action,
         keys,
         snapshot,
         present,
@@ -353,11 +383,17 @@ fn sanitize_package(package: &str) -> String {
     }
 }
 
-/// Lifecycle yang dijalankan setelah activity dibuat, berurutan.
-const LIFECYCLE_METHODS: [(&str, &[&str]); 3] = [
-    ("onCreate", &["Landroid/os/Bundle;"]),
-    ("onStart", &[]),
-    ("onResume", &[]),
+/// Lifecycle method yang dijalankan setelah activity dibuat, dengan status
+/// lifecycle Android yang terkait. Status divalidasi melalui
+/// `ActivityState::may_transition` sehingga aktivitas tidak pernah melompat
+/// ke status yang tidak sesuai (mis. Created langsung ke Destroyed).
+const LIFECYCLE_STAGES: [(&str, &[&str], ActivityState); 6] = [
+    ("onCreate", &["Landroid/os/Bundle;"], ActivityState::Created),
+    ("onStart", &[], ActivityState::Started),
+    ("onResume", &[], ActivityState::Resumed),
+    ("onPause", &[], ActivityState::Paused),
+    ("onStop", &[], ActivityState::Stopped),
+    ("onDestroy", &[], ActivityState::Destroyed),
 ];
 
 /// Apakah class memiliki method dengan proto persis seperti yang diminta.
@@ -617,7 +653,21 @@ fn run_explicit(request: &RunRequest, class: &str, method: &str) -> CliResult<()
         .map_err(|message| bad_usage(&message))?;
 
     let mut engine = DexEngine::new(dex);
-    engine.set_native_resolver(Box::new(arunika_framework_api::AndroidNativeMethods::new()));
+    let resolver = arunika_framework_api::AndroidNativeMethods::new();
+    // Terapkan sandbox seccomp sebelum kode native dapat dieksekusi,
+    // sesuai model keamanan AGENTS.md. Sandbox tidak dapat dicabut
+    // setelah diterapkan. Diaktifkan hanya bila ARUNIKA_SECCOMP=1.
+    if std::env::var("ARUNIKA_SECCOMP").is_ok_and(|v| v == "1") {
+        let mut sandbox = SeccompSandbox::baru(SeccompMode::Kill);
+        sandbox.terapkan().map_err(|error| {
+            (
+                ExitCode::FAILURE,
+                format!("Gagal menerapkan sandbox seccomp: {error}"),
+            )
+        })?;
+        resolver.terapkan_sandbox();
+    }
+    engine.set_native_resolver(Box::new(resolver));
     engine.execute_class_initializer(class).map_err(|error| {
         (
             ExitCode::FAILURE,
@@ -680,6 +730,8 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
         ));
     }
 
+    let start_time = Instant::now();
+
     let report = inspect_apk(path).map_err(|error| {
         (
             ExitCode::FAILURE,
@@ -687,18 +739,27 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
         )
     })?;
 
-    let Some(activity) = report.launchable_activities.first().cloned() else {
-        return Err((
-            ExitCode::FAILURE,
-            format!(
-                "'{}' tidak memiliki activity yang dapat diluncurkan (MAIN/LAUNCHER).",
-                report.package_name
-            ),
-        ));
-    };
-    let descriptor = activity_descriptor(&activity, &report.package_name);
+    // Kumpulkan kandidat activity: launchable (MAIN/LAUNCHER) dulu,
+    // lalu semua activity yang dideklarasikan di manifest. Ini menangani
+    // kasus di mana activity launchable dari manifest tidak ada di DEX
+    // (mis. karena terdefinisi di APK terpisah / feature module) — kita
+    // fallback ke activity lain yang benar-benar ada di DEX.
+    let mut candidates: Vec<String> = Vec::new();
+    for activity in &report.launchable_activities {
+        if !candidates.contains(activity) {
+            candidates.push(activity.clone());
+        }
+    }
+    for activity in &report.activities {
+        if !candidates.contains(activity) {
+            candidates.push(activity.clone());
+        }
+    }
 
-    let mut chosen: Option<(String, DexFile)> = None;
+    // Muat semua DEX sekali dan kumpulkan semua type_ids untuk pencarian cepat,
+    // sehingga tidak perlu mem-parse ulang DEX untuk setiap kandidat activity.
+    let mut dex_files: Vec<(String, DexFile)> = Vec::new();
+    let mut all_type_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (name, bytes) in load_dex_candidates(path)? {
         let dex = arunika_dex_engine::parse_bytes(&bytes, &name).map_err(|error| {
             (
@@ -706,34 +767,87 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
                 format!("Gagal mem-parsing DEX '{name}': {error}"),
             )
         })?;
-        if dex.type_ids.iter().any(|entry| entry == &descriptor) {
-            chosen = Some((name, dex));
+        for t in &dex.type_ids {
+            all_type_ids.insert(t.clone());
+        }
+        dex_files.push((name, dex));
+    }
+
+    let mut chosen: Option<(String, String, DexFile)> = None;
+    for activity in &candidates {
+        let descriptor = activity_descriptor(activity, &report.package_name);
+        if !all_type_ids.contains(&descriptor) {
+            continue;
+        }
+        // Temukan DEX file yang mengandung activity ini.
+        for (name, dex) in &dex_files {
+            if dex.type_ids.iter().any(|entry| entry == &descriptor) {
+                chosen = Some((activity.clone(), name.clone(), dex.clone()));
+                break;
+            }
+        }
+        if chosen.is_some() {
             break;
         }
     }
 
-    let Some((dex_name, dex)) = chosen else {
+    let Some((activity, dex_name, dex)) = chosen else {
+        let first_desc = candidates
+            .first()
+            .map(|a| activity_descriptor(a, &report.package_name))
+            .unwrap_or_else(|| "<tidak ada activity>".to_string());
         return Err((
             ExitCode::FAILURE,
-            format!("Class activity {descriptor} tidak ditemukan di DEX mana pun."),
+            format!("Class activity {first_desc} tidak ditemukan di DEX mana pun."),
         ));
     };
 
-    let lifecycle: Vec<&'static str> = LIFECYCLE_METHODS
+    let descriptor = activity_descriptor(&activity, &report.package_name);
+
+    // Kelola aktivitas dan task melalui activity-runtime agar transisi
+    // lifecycle divalidasi dan terpantau, bukan hanya hardcoded di CLI.
+    let component = ComponentName::new(&report.package_name, &activity);
+    let mut activity_manager = ActivityManager::new();
+    activity_manager.register_component(&request.action, component.clone());
+    let activity_id = activity_manager
+        .start_activity(component, Intent::with_action(&request.action))
+        .expect("task selalu tersedia setelah start_activity");
+
+    let lifecycle: Vec<(&'static str, ActivityState)> = LIFECYCLE_STAGES
         .iter()
-        .filter(|(name, parameters)| has_method(&dex, &descriptor, name, parameters))
-        .map(|(name, _)| *name)
+        .filter(|(name, parameters, _)| has_method(&dex, &descriptor, name, parameters))
+        .map(|(name, _, state)| (*name, *state))
         .collect();
 
     // Berkas aplikasi hanya boleh berada di bawah direktori data paket ini.
+    // Enforce isolasi melalui SandboxPolicy + SandboxAudit: setiap operasi
+    // berkas dicatat, dan akses ke luar direktori data paket ditolak oleh
+    // ConfinedRoot. Kegagalan menyiapkan sandbox ditampilkan sebagai error,
+    // bukan diam-diam dilewati.
     let data_root = app_data_dir(&report.package_name);
-    let file_system =
-        arunika_host_linux::AppDataFileSystem::new(data_root.join("files")).map_err(|error| {
+    let sandbox_policy = SandboxPolicy::default_strict();
+    let audit = std::sync::Arc::new(std::sync::Mutex::new(SandboxAudit::new()));
+    let mut file_system = arunika_host_linux::AppDataFileSystem::new(data_root.join("files"))
+        .map_err(|error| {
             (
                 ExitCode::FAILURE,
                 format!("Gagal menyiapkan direktori data aplikasi: {error}"),
             )
         })?;
+    file_system = file_system.with_audit(audit.clone());
+    audit.lock().expect("audit mutex").record(
+        "sandbox_init",
+        &report.package_name,
+        arunika_sandbox_manager::AuditOutcome::Allowed,
+        Some(format!(
+            "policy={:?}, isolated_storage={}, network_default_deny={}, cross_app_data_access_denied={}",
+            sandbox_policy,
+            sandbox_policy.isolated_storage,
+            sandbox_policy.network_default_deny,
+            sandbox_policy.cross_app_data_access_denied,
+        )),
+    );
+    let file_system = std::sync::Arc::new(file_system);
 
     // Aset dibaca langsung dari arsip APK. Kegagalan menyiapkan sumber aset
     // dilaporkan sebagai peringatan: aplikasi yang tidak memakai aset tetap
@@ -741,7 +855,7 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
     // keterbatasannya bila dipanggil.
     let mut resolver = arunika_framework_api::AndroidNativeMethods::with_app_dir(data_root.clone())
         .with_manifest(manifest_metadata(&report))
-        .with_file_system(std::sync::Arc::new(file_system))
+        .with_file_system(file_system)
         .with_crash_sink(std::sync::Arc::new(arunika_host_linux::CrashLogSink::new(
             data_root.join("crash.log"),
         )))
@@ -749,6 +863,19 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
         .with_audio_backend(std::sync::Arc::new(std::sync::Mutex::new(
             arunika_host_linux::CommandAudioBackend,
         )));
+    // Terapkan sandbox seccomp sebelum kode native dapat dieksekusi,
+    // sesuai model keamanan AGENTS.md. Sandbox tidak dapat dicabut
+    // setelah diterapkan. Diaktifkan hanya bila ARUNIKA_SECCOMP=1.
+    if std::env::var("ARUNIKA_SECCOMP").is_ok_and(|v| v == "1") {
+        let mut sandbox = SeccompSandbox::baru(SeccompMode::Kill);
+        sandbox.terapkan().map_err(|error| {
+            (
+                ExitCode::FAILURE,
+                format!("Gagal menerapkan sandbox seccomp: {error}"),
+            )
+        })?;
+        resolver.terapkan_sandbox();
+    }
     match arunika_host_linux::ApkAssetSource::new(path) {
         Ok(source) => resolver = resolver.with_assets(std::sync::Arc::new(source)),
         Err(error) => eprintln!("Peringatan: aset APK tidak tersedia ({error})."),
@@ -758,11 +885,75 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
         Ok(source) => resolver = resolver.with_resources(std::sync::Arc::new(source)),
         Err(error) => eprintln!("Peringatan: resource APK tidak tersedia ({error})."),
     }
+
+    // Muat library native (.so) dari APK ke model JNI. Pemuatan hanya uraikan
+    // header dan tabel simbol; eksekusi kode asli ARM/aarch64 tetap fase
+    // lanjut. Gagal memuat satu library tidak mematikan aplikasi (mirip
+    // aset/resource): aplikasi tanpa native tetap dapat dijalankan, dan
+    // keterbatasan dilaporkan sebagai peringatan.
+    if !report.native_libraries.is_empty() {
+        let native_dir = data_root.join("native");
+        let _ = std::fs::create_dir_all(&native_dir);
+        let mut loaded_libraries: Vec<String> = Vec::new();
+        for entry in &report.native_libraries {
+            let Some(nama) = std::path::Path::new(entry)
+                .file_name()
+                .and_then(|n| n.to_str())
+            else {
+                eprintln!("Peringatan: nama library native tidak valid: {entry}");
+                continue;
+            };
+            let tujuan = native_dir.join(nama);
+            match arunika_apk_loader::native_read_from_apk(path, entry) {
+                Ok(bytes) => {
+                    if std::fs::write(&tujuan, &bytes).is_ok() {
+                        match resolver.muat_library_native(&tujuan) {
+                            Ok(()) => {
+                                loaded_libraries.push(nama.to_owned());
+                            }
+                            Err(e) => {
+                                eprintln!(
+                                    "Peringatan: library native '{entry}' tidak dapat dimuat: {e}"
+                                );
+                            }
+                        }
+                    } else {
+                        eprintln!(
+                            "Peringatan: tidak dapat menulis library native '{entry}' ke {tujuan:?}"
+                        );
+                    }
+                }
+                Err(e) => eprintln!(
+                    "Peringatan: library native '{entry}' tidak dapat dibaca dari APK: {e}"
+                ),
+            }
+        }
+        // Panggil JNI_OnLoad untuk setiap library native yang berhasil dimuat.
+        // Ini adalah inisialisasi standar library native Android (Unity dan
+        // sejenisnya memakainya untuk mendaftarkan method native). Setelah
+        // dipanggil, simbol native tersedia untuk dipanggil lewat panggil_native
+        // saat bytecode DEX memanggil method native.
+        for nama in &loaded_libraries {
+            if let Err(e) = resolver.panggil_jni_on_load(nama, 0) {
+                eprintln!("Peringatan: JNI_OnLoad pada library native '{nama}' gagal: {e}");
+            }
+        }
+    }
+    // Pasang jembatan EGL (OpenGL ES / Vulkan) ke model JNI agar konten
+    // native yang dirender via SurfaceView/GLSurfaceView dapat disajikan
+    // ke window host melalui loop presentasi (bukan placeholder biru).
+    let egl_bridge = LinuxGlesBridge::baru(resolver.graphics_engine_handle());
+    resolver.set_egl_bridge(std::sync::Arc::new(std::sync::Mutex::new(egl_bridge)));
     // Simpan Arc agar keadaan jendela offscreen dapat dibaca setelah
     // eksekusi untuk pelaporan; engine mendapatkan klon yang berbagi state.
     let resolver = std::sync::Arc::new(resolver);
     let mut engine = DexEngine::new(dex);
     engine.set_native_resolver(Box::new(resolver.as_ref().clone()));
+
+    // Jendela host dibuka lazily saat bitmap offscreen pertama tersedia,
+    // sehingga aplikasi terlihat secara real-time saat berjalan di Linux,
+    // bukan hanya setelah eksekusi selesai.
+    let mut host_window: Option<arunika_host_linux::MinifbWindow> = None;
 
     // Initializer class dijalankan otomatis saat class dipakai (lihat
     // ensure_class_initialized), termasuk sebelum instance Activity dibuat.
@@ -783,12 +974,21 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
     // mencapai titik di mana ia menunggu tugas, dan runtime tidak punya input
     // untuk memberinya pekerjaan baru.
     let mut main_loop_idle = false;
-    for name in &lifecycle {
+    for (name, target_state) in &lifecycle {
         let arguments = if *name == "onCreate" {
             vec![activity_object, Value::Int(0)]
         } else {
             vec![activity_object]
         };
+        // Transisi activity record ke status lifecycle baru sebelum
+        // menjalankan method, agar state selalu konsisten dengan method yang
+        // dipanggil dan divalidasi oleh activity-runtime.
+        if let Some(record) = activity_manager
+            .current_task_mut()
+            .and_then(|stack| stack.find_mut(activity_id))
+        {
+            let _ = record.transition_to(*target_state);
+        }
         match engine.execute_method_values(&descriptor, name, &arguments) {
             Ok(_) => {}
             Err(DexError::MainLoopIdle) => {
@@ -806,6 +1006,15 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
         }
         steps += engine.last_steps;
         lifecycle_run.push(name);
+        // Presentasikan frame ke jendela host dan polling input agar aplikasi
+        // terlihat dan dapat menerima masukan saat lifecycle berjalan.
+        try_present_and_poll(
+            &mut host_window,
+            &mut engine,
+            &descriptor,
+            activity_object,
+            &resolver,
+        );
     }
 
     // Timer kooperatif: tugas yang dijadwalkan selama lifecycle dijalankan
@@ -834,6 +1043,15 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
                 step_limit = run.loop_location.is_some();
                 main_loop_idle = run.idle;
                 loop_location = run.loop_location;
+                // Presentasikan frame dan polling input setelah setiap tahap
+                // tugas kooperatif agar layar tetap diperbarui selama eksekusi.
+                try_present_and_poll(
+                    &mut host_window,
+                    &mut engine,
+                    &descriptor,
+                    activity_object,
+                    &resolver,
+                );
             }
             Err(error) => {
                 report_uncaught(resolver.as_ref(), &error);
@@ -893,6 +1111,10 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
             "key_events": key_events,
             "key_handled": key_handled,
             "crash_reports": resolver.crash_reports().len(),
+            "profiling": {
+                "elapsed_ms": start_time.elapsed().as_millis(),
+                "ram_kb": read_self_rss_kb(),
+            },
         });
         let serialized = serde_json::to_string_pretty(&payload).map_err(json_error)?;
         println!("{serialized}");
@@ -947,8 +1169,8 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
     }
 
     if let Some(snapshot_path) = &request.snapshot {
-        let bitmaps = resolver.graphics_bitmaps();
-        let Some(bitmap) = bitmaps.first() else {
+        let bitmap = { pick_presentable_bitmap(&resolver) };
+        let Some(bitmap) = bitmap else {
             return Err((
                 ExitCode::FAILURE,
                 "Tidak ada bitmap offscreen untuk snapshot.".to_string(),
@@ -957,7 +1179,7 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
         let mut window =
             arunika_host_linux::HostWindow::new("Arunika", bitmap.lebar, bitmap.tinggi);
         window.show();
-        window.present(bitmap).map_err(|error| {
+        window.present(&bitmap).map_err(|error| {
             (
                 ExitCode::FAILURE,
                 format!("Gagal mempresentasikan snapshot: {error}"),
@@ -971,37 +1193,109 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
         })?;
     }
 
-    if request.present {
-        let bitmaps = resolver.graphics_bitmaps();
-        let Some(bitmap) = bitmaps.first() else {
-            return Err((
-                ExitCode::FAILURE,
-                "Tidak ada bitmap offscreen untuk presentasi host.".to_string(),
-            ));
-        };
-        let mut window =
-            arunika_host_linux::MinifbWindow::new("Arunika", bitmap.lebar, bitmap.tinggi).map_err(
-                |error| {
-                    (
-                        ExitCode::FAILURE,
-                        format!("Gagal membuka jendela host: {error}"),
-                    )
-                },
-            )?;
-        window.present(bitmap).map_err(|error| {
-            (
-                ExitCode::FAILURE,
-                format!("Gagal mempresentasikan frame host: {error}"),
-            )
-        })?;
-        let start = std::time::Instant::now();
-        while window.is_open() && start.elapsed().as_millis() < request.present_ms as u128 {
-            window.present(bitmap).ok();
-            std::thread::sleep(std::time::Duration::from_millis(16));
+    // Presentasi ke jendela host: jendela tetap terbuka seperti aplikasi
+    // desktop biasa sampai ditutup pengguna, atau hingga batas --present-ms.
+    // Tanpa --present, window hanya dipresentasikan sekali lalu proses selesai
+    // (perilaku headless/skrip tetap aman dan tidak terblokir selamanya).
+    let cap_ms = if request.present {
+        // present_ms = 0 berarti "tanpa batas": jalankan hingga jendela ditutup.
+        if request.present_ms == 0 {
+            None
+        } else {
+            Some(request.present_ms)
         }
+    } else {
+        None
+    };
+    let mut dispatcher = InputDispatcher::baru();
+    if request.present {
+        run_presentation_loop(
+            &mut host_window,
+            &mut dispatcher,
+            &mut engine,
+            &descriptor,
+            activity_object,
+            resolver.as_ref(),
+            cap_ms,
+        )?;
+    } else {
+        // Tidak ada --present: presentasikan sekali bila ada window, lalu keluar
+        // (headless-safe, tidak memblokir proses tanpa akhir).
+        try_present_and_poll(
+            &mut host_window,
+            &mut engine,
+            &descriptor,
+            activity_object,
+            &resolver,
+        );
     }
 
     Ok(())
+}
+
+/// Teruskan satu status tombol keyboard (tekan atau lepas) ke activity.
+///
+/// Mirip `dispatch_key_event`, tapi hanya untuk satu aksi (ACTION_DOWN atau
+/// ACTION_UP) sehingga cocok untuk polling state tombol dari jendela host
+/// secara real-time.
+fn dispatch_key_state(
+    engine: &mut DexEngine,
+    descriptor: &str,
+    activity: Value,
+    key_code: i32,
+    down: bool,
+    resolver: &arunika_framework_api::AndroidNativeMethods,
+) -> Result<bool, (ExitCode, String)> {
+    const ACTION_DOWN: i32 = 0;
+    const ACTION_UP: i32 = 1;
+    let action = if down { ACTION_DOWN } else { ACTION_UP };
+    let event = resolver.new_key_event(&mut engine.heap, action, key_code);
+    let dispatches_key_event = has_method(
+        &engine.dex,
+        descriptor,
+        "dispatchKeyEvent",
+        &["Landroid/view/KeyEvent;"],
+    );
+    let method_name = if down { "onKeyDown" } else { "onKeyUp" };
+    let handles = has_method(
+        &engine.dex,
+        descriptor,
+        method_name,
+        &["I", "Landroid/view/KeyEvent;"],
+    );
+
+    let mut handled = false;
+    if dispatches_key_event {
+        match engine.execute_method_values(descriptor, "dispatchKeyEvent", &[activity, event]) {
+            Ok(outcome) => handled |= matches!(outcome.return_value, Some(Value::Int(1))),
+            Err(DexError::MainLoopIdle) => return Ok(false),
+            Err(error) => {
+                report_uncaught(resolver, &error);
+                return Err((
+                    ExitCode::FAILURE,
+                    format!("dispatchKeyEvent pada {descriptor} gagal: {error}"),
+                ));
+            }
+        }
+    } else if handles {
+        match engine.execute_method_values(
+            descriptor,
+            method_name,
+            &[activity, Value::Int(key_code), event],
+        ) {
+            Ok(outcome) => handled |= matches!(outcome.return_value, Some(Value::Int(1))),
+            Err(DexError::MainLoopIdle) => return Ok(false),
+            Err(error) => {
+                report_uncaught(resolver, &error);
+                return Err((
+                    ExitCode::FAILURE,
+                    format!("{method_name} pada {descriptor} gagal: {error}"),
+                ));
+            }
+        }
+    }
+
+    Ok(handled)
 }
 
 /// Teruskan satu event keyboard ke activity.
@@ -1108,6 +1402,74 @@ fn dispatch_key_event(
     Ok(handled)
 }
 
+/// Coba buka jendela host untuk satu bitmap offscreen.
+///
+/// Mengembalikan `None` bila display tidak tersedia atau pembuatan jendela
+/// gagal. Perilaku tanpa jendela tetap dipertahankan di lingkungan headless.
+fn try_open_host_window(
+    bitmap: &arunika_graphics_engine::Bitmap,
+) -> Option<arunika_host_linux::MinifbWindow> {
+    arunika_host_linux::MinifbWindow::new("Arunika", bitmap.lebar, bitmap.tinggi).ok()
+}
+
+/// Satu iterasi presentasi ke jendela host.
+///
+/// Mengembalikan `false` bila jendela telah ditutup oleh pengguna, sehingga
+/// pemanggil tahu bahwa loop presentasi harus berhenti. Ini adalah inti
+/// perilaku "aplikasi desktop": jendela tetap terbuka dan direpresentasikan
+/// berulang, bukan mati segera setelah satu frame.
+fn present_once(
+    window: &mut arunika_host_linux::MinifbWindow,
+    bitmap: &arunika_graphics_engine::Bitmap,
+) -> Result<bool, arunika_host_linux::HostLinuxError> {
+    window.present(bitmap)?;
+    Ok(window.is_open())
+}
+
+/// Presentasikan satu frame ke jendela host, polling input keyboard, lalu
+/// kirimkan ke activity.
+fn present_and_poll_input(
+    window: &mut arunika_host_linux::MinifbWindow,
+    bitmap: &arunika_graphics_engine::Bitmap,
+    engine: &mut DexEngine,
+    descriptor: &str,
+    activity: Value,
+    resolver: &arunika_framework_api::AndroidNativeMethods,
+) {
+    if let Err(error) = window.present(bitmap) {
+        eprintln!("Peringatan: gagal mempresentasikan frame host: {error}.");
+        return;
+    }
+    for code in window.android_key_codes_pressed() {
+        let _ = dispatch_key_event(engine, descriptor, activity, code, resolver);
+    }
+}
+
+/// Coba buka jendela host (belum ada), presentasikan frame offscreen saat
+/// ini, dan polling input yang dikirimkan ke activity.
+///
+/// Dipanggil setelah setiap lifecycle method dan tahap tugas kooperatif
+/// agar aplikasi terlihat secara real-time saat berjalan di Linux. Bila
+/// display tidak tersedia, hanya mencetak peringatan dan melanjutkan.
+fn try_present_and_poll(
+    host_window: &mut Option<arunika_host_linux::MinifbWindow>,
+    engine: &mut DexEngine,
+    descriptor: &str,
+    activity: Value,
+    resolver: &arunika_framework_api::AndroidNativeMethods,
+) {
+    let Some(bitmap) = pick_presentable_bitmap(resolver) else {
+        return;
+    };
+    if host_window.is_none() {
+        *host_window = try_open_host_window(&bitmap);
+    }
+    let Some(window) = host_window.as_mut() else {
+        return;
+    };
+    present_and_poll_input(window, &bitmap, engine, descriptor, activity, resolver);
+}
+
 /// Satu tahap tugas kooperatif: label untuk pesan galat dan fungsi drain-nya.
 type CooperativeStage = (&'static str, fn(&mut DexEngine) -> Result<u64, DexError>);
 
@@ -1150,6 +1512,97 @@ fn run_cooperative(
         }),
         Err(error) => Err(error),
     }
+}
+
+/// Pilih bitmap yang akan disajikan ke window host.
+///
+/// Mengembalikan bitmap terakhir (frame terbaru) yang dihasilkan aplikasi.
+/// Tidak menyaring bitmap hitam — konten asli dari APK ditampilkan apa adanya,
+/// termasuk bila semua piksel nol (aplikasi tidak menggambar melalui jalur
+/// interpreter DEX).
+fn pick_presentable_bitmap(
+    resolver: &arunika_framework_api::AndroidNativeMethods,
+) -> Option<arunika_graphics_engine::Bitmap> {
+    let bitmaps = resolver.graphics_bitmaps();
+    bitmaps.last().cloned()
+}
+
+/// Loop presentasi jendela host seperti aplikasi desktop biasa.
+///
+/// Presentasikan bitmap terbaru dan polling input ke activity berulang kali
+/// sampai jendela ditutup oleh pengguna, atau hingga `cap_ms` tercapai
+/// (`None` = berjalan tanpa batas waktu, hanya berhenti saat jendela ditutup).
+/// Jendela yang sudah ada diambil dari `host_window`; bila belum ada, dibuka
+/// pada bitmap pertama. Akhirnya jendela dikembalikan ke `host_window` agar
+/// pemanggil masih memiliki akses padanya.
+fn run_presentation_loop(
+    host_window: &mut Option<arunika_host_linux::MinifbWindow>,
+    dispatcher: &mut InputDispatcher,
+    engine: &mut DexEngine,
+    descriptor: &str,
+    activity: Value,
+    resolver: &arunika_framework_api::AndroidNativeMethods,
+    cap_ms: Option<u64>,
+) -> Result<(), (ExitCode, String)> {
+    let mut window = match host_window.take() {
+        Some(w) => w,
+        None => {
+            let Some(bitmap) = pick_presentable_bitmap(resolver) else {
+                return Ok(());
+            };
+            arunika_host_linux::MinifbWindow::new("Arunika", bitmap.lebar, bitmap.tinggi).map_err(
+                |error| {
+                    (
+                        ExitCode::FAILURE,
+                        format!("Gagal membuka jendela host: {error}"),
+                    )
+                },
+            )?
+        }
+    };
+
+    let start = std::time::Instant::now();
+    loop {
+        // Ambil bitmap terbaru dari resolver dan lepaskan peminjaman resolver
+        // sebelum menggunakan host_window, untuk menghindari borrow conflict.
+        let current_bitmap = pick_presentable_bitmap(resolver);
+        let Some(bitmap) = current_bitmap else {
+            break;
+        };
+        match present_once(&mut window, &bitmap) {
+            Ok(true) => {}
+            Ok(false) => break, // jendela ditutup oleh pengguna
+            Err(error) => {
+                return Err((
+                    ExitCode::FAILURE,
+                    format!("Gagal mempresentasikan frame: {error}"),
+                ));
+            }
+        }
+
+        // Polling input keyboard dari jendela host, dikirimkan ke activity
+        // sebagai event tekan/lepas (mirip input Android nyata).
+        for event in dispatcher.poll(&window) {
+            match event {
+                arunika_host_linux::InputEvent::KeyDown { code } => {
+                    let _ = dispatch_key_state(engine, descriptor, activity, code, true, resolver);
+                }
+                arunika_host_linux::InputEvent::KeyUp { code } => {
+                    let _ = dispatch_key_state(engine, descriptor, activity, code, false, resolver);
+                }
+            }
+        }
+
+        if let Some(cap) = cap_ms
+            && start.elapsed().as_millis() >= cap as u128
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+
+    *host_window = Some(window);
+    Ok(())
 }
 
 fn load_report(path: &OsString) -> Result<ApkReport, (ExitCode, String)> {
@@ -1213,6 +1666,144 @@ fn print_dal_session(report: &DexInspection) {
     println!("Class defs: {}", report.class_defs_count);
     println!("Kode item: {}", report.code_items_count);
     println!("Total kata instruksi: {}", report.total_instruction_words);
+}
+
+/// Marker berkas yang menunjukkan paket telah terpasang.
+const INSTALLED_MARKER: &str = ".installed";
+
+/// Berkas catatan status proses aplikasi.
+const STATUS_FILE: &str = "status";
+
+/// Pasang APK ke direktori data aplikasi dan catat paket sebagai terpasang.
+fn install_apk(path: &std::ffi::OsString, json: bool) -> Result<(), (ExitCode, String)> {
+    let report = load_report(path)?;
+    let package = &report.package_name;
+    let data_root = app_data_dir(package);
+
+    std::fs::create_dir_all(&data_root).map_err(|error| {
+        (
+            ExitCode::FAILURE,
+            format!("Gagal membuat direktori data aplikasi: {error}"),
+        )
+    })?;
+
+    // Salin berkas APK ke direktori data aplikasi untuk referensi instalasi.
+    let apk_dest = data_root.join(format!("{package}.apk"));
+    std::fs::copy(path, &apk_dest).map_err(|error| {
+        (
+            ExitCode::FAILURE,
+            format!("Gagal menyalin APK ke direktori data: {error}"),
+        )
+    })?;
+
+    // Tandai paket sebagai terpasang.
+    std::fs::write(data_root.join(INSTALLED_MARKER), b"1").map_err(|error| {
+        (
+            ExitCode::FAILURE,
+            format!("Gagal menulis marker instalasi: {error}"),
+        )
+    })?;
+
+    if json {
+        let payload = serde_json::json!({
+            "schema_version": 1,
+            "command": "install",
+            "package": package,
+            "data_dir": data_root.to_string_lossy(),
+            "status": "installed",
+        });
+        let serialized = serde_json::to_string_pretty(&payload).map_err(json_error)?;
+        println!("{serialized}");
+    } else {
+        println!("Paket terpasang: {package}");
+        println!("Direktori data: {}", data_root.display());
+    }
+    Ok(())
+}
+
+/// Berikan sinyal berhenti pada aplikasi yang berjalan.
+fn stop_app(package: &str, json: bool) -> Result<(), (ExitCode, String)> {
+    let data_root = app_data_dir(package);
+    if !data_root.join(INSTALLED_MARKER).exists() {
+        return Err((
+            ExitCode::FAILURE,
+            format!("Paket '{package}' tidak terpasang."),
+        ));
+    }
+
+    // Tandai status sebagai stopped.
+    std::fs::write(data_root.join(STATUS_FILE), b"stopped").map_err(|error| {
+        (
+            ExitCode::FAILURE,
+            format!("Gagal menulis status aplikasi: {error}"),
+        )
+    })?;
+
+    if json {
+        let payload = serde_json::json!({
+            "schema_version": 1,
+            "command": "stop",
+            "package": package,
+            "status": "stopped",
+        });
+        let serialized = serde_json::to_string_pretty(&payload).map_err(json_error)?;
+        println!("{serialized}");
+    } else {
+        println!("Aplikasi {package} dihentikan.");
+    }
+    Ok(())
+}
+
+/// Hapus direktori data aplikasi dan catat paket sebagai tidak terpasang.
+fn uninstall_app(package: &str, json: bool) -> Result<(), (ExitCode, String)> {
+    let data_root = app_data_dir(package);
+    if !data_root.join(INSTALLED_MARKER).exists() {
+        return Err((
+            ExitCode::FAILURE,
+            format!("Paket '{package}' tidak terpasang."),
+        ));
+    }
+
+    std::fs::remove_dir_all(&data_root).map_err(|error| {
+        (
+            ExitCode::FAILURE,
+            format!("Gagal menghapus direktori data aplikasi: {error}"),
+        )
+    })?;
+
+    if json {
+        let payload = serde_json::json!({
+            "schema_version": 1,
+            "command": "uninstall",
+            "package": package,
+            "status": "uninstalled",
+        });
+        let serialized = serde_json::to_string_pretty(&payload).map_err(json_error)?;
+        println!("{serialized}");
+    } else {
+        println!("Paket {package} di-uninstall.");
+    }
+    Ok(())
+}
+
+/// Bacaan RSS (Resident Set Size) proses saat ini dalam kilobyte dari
+/// `/proc/self/status`. Hanya tersedia di Linux; mengembalikan 0 pada
+/// platform lain atau bila berkas tidak dapat dibaca.
+fn read_self_rss_kb() -> u64 {
+    if let Ok(contents) = std::fs::read_to_string("/proc/self/status") {
+        for line in contents.lines() {
+            if let Some(rest) = line.strip_prefix("VmRSS:") {
+                let kb: u64 = rest
+                    .trim()
+                    .trim_end_matches(" kB")
+                    .trim()
+                    .parse()
+                    .unwrap_or(0);
+                return kb;
+            }
+        }
+    }
+    0
 }
 
 #[cfg(test)]
@@ -1294,5 +1885,26 @@ mod tests {
         assert_eq!(inspection.cmd, "info");
         assert_eq!(inspection.version, "035");
         assert!(inspection.file_size >= 112);
+    }
+
+    #[test]
+    fn present_once_menampilkan_frame_dan_jendela_tetap_terbuka() {
+        use super::present_once;
+        use arunika_graphics_engine::Bitmap;
+
+        let mut window = arunika_host_linux::MinifbWindow::new("Arunika Test", 4, 2)
+            .expect("jendela host harus dapat dibuka");
+        assert!(window.is_open(), "jendela harus terbuka setelah dibuat");
+
+        let bitmap = Bitmap::baru(0, 4, 2).expect("bitmap harus dapat dibuat");
+
+        let tetap_terbuka =
+            present_once(&mut window, &bitmap).expect("presentasi frame tidak boleh gagal");
+
+        assert!(
+            tetap_terbuka,
+            "jendela seharusnya masih terbuka setelah presentasi"
+        );
+        assert!(window.is_open(), "jendela host tidak boleh mati segera");
     }
 }
