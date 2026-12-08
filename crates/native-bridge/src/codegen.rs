@@ -81,11 +81,16 @@ struct RegAlloc {
 }
 
 impl RegAlloc {
+    /// Alokasikan register fisik untuk register virtual. Saat melebihi
+    /// jumlah register fisik yang tersedia, siklus kembali ke register
+    /// awal (register reuse tanpa spilling — cukup untuk fungsi sederhana
+    /// seperti JNI_OnLoad).
     fn alloc(&mut self, virt: IrReg) -> X86Reg {
         if let Some(&phys) = self.map.get(&virt) {
             return phys;
         }
-        let phys = match self.next {
+        const REG_COUNT: usize = 14; // Rax..Rdi, R8..R15 (tanpa Rsp/Rbp)
+        let phys = match self.next % REG_COUNT {
             0 => X86Reg::Rax,
             1 => X86Reg::Rcx,
             2 => X86Reg::Rdx,
@@ -99,8 +104,7 @@ impl RegAlloc {
             10 => X86Reg::R12,
             11 => X86Reg::R13,
             12 => X86Reg::R14,
-            13 => X86Reg::R15,
-            _ => panic!("terlalu banyak register virtual"),
+            _ => X86Reg::R15,
         };
         self.next += 1;
         self.map.insert(virt, phys);

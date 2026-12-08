@@ -4,6 +4,9 @@ use apk_info::{Apk, ZipEntry};
 use serde::Serialize;
 use thiserror::Error;
 
+/// Batas ukuran berkas library native yang dibaca dari APK (256 MB).
+const MAX_NATIVE_BYTES: u64 = 256 * 1024 * 1024;
+
 /// Kesalahan loader APK.
 ///
 /// Semua kegagalan input tidak tepercaya dipetakan ke varian eksplisit; tidak
@@ -31,6 +34,22 @@ pub enum LoaderError {
     },
     #[error("berkas DEX '{entry}' terlalu besar: {size} byte (batas {limit} byte)")]
     DexTooLarge {
+        entry: String,
+        size: u64,
+        limit: u64,
+    },
+    #[error("entry library native '{entry}' tidak ditemukan di APK")]
+    NativeNotFound { entry: String },
+    #[error("gagal membuka arsip APK untuk library native: {0}")]
+    NativeArchive(#[source] apk_info::ZipError),
+    #[error("gagal membaca library native '{entry}': {source}")]
+    NativeRead {
+        entry: String,
+        #[source]
+        source: apk_info::ZipError,
+    },
+    #[error("berkas library native '{entry}' terlalu besar: {size} byte (batas {limit} byte)")]
+    NativeTooLarge {
         entry: String,
         size: u64,
         limit: u64,
@@ -133,7 +152,17 @@ pub fn inspect_apk(path: &Path) -> Result<ApkReport, LoaderError> {
     let permissions: Vec<String> = apk.get_permissions().map(|s| s.to_string()).collect();
     let features: Vec<String> = apk.get_features().map(|s| s.to_string()).collect();
     let libraries: Vec<String> = apk.get_libraries().map(|s| s.to_string()).collect();
-    let native_libraries: Vec<String> = apk.get_native_libraries().map(|s| s.to_string()).collect();
+    // Native library dari deklarasi manifest (<uses-native-library>) digabungkan
+    // dengan berkas .so yang ditemukan di direktori lib/<abi>/ dalam arsip ZIP.
+    // Beberapa APK (termasuk game Unity) mempraktori library native di lib/
+    // tanpa mendeklarasikannya di manifest, sehingga pemindaian ZIP diperlukan.
+    let mut native_libraries: Vec<String> = apk
+        .get_native_libraries()
+        .map(|s| s.to_string())
+        .collect();
+    native_libraries.extend(native_libraries_from_zip(&apk));
+    native_libraries.sort();
+    native_libraries.dedup();
     let activities: Vec<String> = apk
         .get_activities()
         .map(|a| a.name.map(|s| s.to_string()).unwrap_or_default())
@@ -272,6 +301,17 @@ fn is_dex_entry_name(name: &str) -> bool {
         .is_some_and(|middle| middle.is_empty() || middle.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Pemindaian arsip ZIP untuk berkas library native (`.so`) di direktori
+/// `lib/<abi>/`. Mengembalikan daftar path entri (mis. `lib/arm64-v8a/libunity.so`).
+fn native_libraries_from_zip(apk: &Apk) -> Vec<String> {
+    apk.namelist()
+        .filter(|name| {
+            name.starts_with("lib/") && name.ends_with(".so")
+        })
+        .map(|s| s.to_string())
+        .collect()
+}
+
 /// Daftar berkas DEX di dalam APK (atau `base.apk` pada container).
 /// Hanya membaca central directory; isi DEX tidak didekompresi.
 fn dex_entries_for(apk: &Apk, path: &Path) -> Result<Vec<DexEntry>, LoaderError> {
@@ -339,6 +379,46 @@ pub fn dex_read_from_apk(path: &Path, entry_name: &str) -> Result<Vec<u8>, Loade
             entry: entry_name.to_string(),
             size: bytes.len() as u64,
             limit: MAX_DEX_BYTES,
+        });
+    }
+    Ok(bytes)
+}
+
+/// Baca entri library native (`.so`) dari arsip APK ke memori, tanpa menulis
+/// berkas sementara. Ukuran dibatasi oleh `MAX_NATIVE_BYTES` agar library
+/// native yang berukuran besar tidak mengeksaust memori host.
+pub fn native_read_from_apk(path: &Path, entry_name: &str) -> Result<Vec<u8>, LoaderError> {
+    let apk = Apk::new(path).map_err(LoaderError::InvalidApk)?;
+    let archive = open_dex_archive(&apk, path)?;
+
+    let info =
+        archive
+            .entry()
+            .entry_info(entry_name)
+            .ok_or_else(|| LoaderError::NativeNotFound {
+                entry: entry_name.to_string(),
+            })?;
+    if u64::from(info.uncompressed_size) > MAX_NATIVE_BYTES {
+        return Err(LoaderError::NativeTooLarge {
+            entry: entry_name.to_string(),
+            size: u64::from(info.uncompressed_size),
+            limit: MAX_NATIVE_BYTES,
+        });
+    }
+
+    let (bytes, _compression) =
+        archive
+            .entry()
+            .read(entry_name)
+            .map_err(|source| LoaderError::NativeRead {
+                entry: entry_name.to_string(),
+                source,
+            })?;
+    if bytes.len() as u64 > MAX_NATIVE_BYTES {
+        return Err(LoaderError::NativeTooLarge {
+            entry: entry_name.to_string(),
+            size: bytes.len() as u64,
+            limit: MAX_NATIVE_BYTES,
         });
     }
     Ok(bytes)
