@@ -20,8 +20,6 @@ enum X86Reg {
     Rcx,
     Rdx,
     Rbx,
-    Rsp,
-    Rbp,
     Rsi,
     Rdi,
     R8,
@@ -32,6 +30,8 @@ enum X86Reg {
     R13,
     R14,
     R15,
+    /// Frame pointer (digunakan untuk addressing stack, tidak dialokasikan otomatis).
+    Rbp,
 }
 
 impl X86Reg {
@@ -42,10 +42,8 @@ impl X86Reg {
             X86Reg::Rcx => 1,
             X86Reg::Rdx => 2,
             X86Reg::Rbx => 3,
-            X86Reg::Rsp => 4,
-            X86Reg::Rbp => 5,
-            X86Reg::Rsi => 6,
-            X86Reg::Rdi => 7,
+            X86Reg::Rsi => 4,
+            X86Reg::Rdi => 5,
             X86Reg::R8 => 0,
             X86Reg::R9 => 1,
             X86Reg::R10 => 2,
@@ -54,6 +52,7 @@ impl X86Reg {
             X86Reg::R13 => 5,
             X86Reg::R14 => 6,
             X86Reg::R15 => 7,
+            X86Reg::Rbp => 5,
         }
     }
 
@@ -71,44 +70,25 @@ impl X86Reg {
                 | X86Reg::R15
         )
     }
-}
 
-/// Pemetaan virtual register (IrReg) ke register fisik x86_64.
-#[derive(Debug, Default)]
-struct RegAlloc {
-    next: usize,
-    map: std::collections::HashMap<IrReg, X86Reg>,
-}
-
-impl RegAlloc {
-    /// Alokasikan register fisik untuk register virtual. Saat melebihi
-    /// jumlah register fisik yang tersedia, siklus kembali ke register
-    /// awal (register reuse tanpa spilling — cukup untuk fungsi sederhana
-    /// seperti JNI_OnLoad).
-    fn alloc(&mut self, virt: IrReg) -> X86Reg {
-        if let Some(&phys) = self.map.get(&virt) {
-            return phys;
-        }
-        const REG_COUNT: usize = 14; // Rax..Rdi, R8..R15 (tanpa Rsp/Rbp)
-        let phys = match self.next % REG_COUNT {
-            0 => X86Reg::Rax,
-            1 => X86Reg::Rcx,
-            2 => X86Reg::Rdx,
-            3 => X86Reg::Rbx,
-            4 => X86Reg::Rsi,
-            5 => X86Reg::Rdi,
-            6 => X86Reg::R8,
-            7 => X86Reg::R9,
-            8 => X86Reg::R10,
-            9 => X86Reg::R11,
-            10 => X86Reg::R12,
-            11 => X86Reg::R13,
-            12 => X86Reg::R14,
-            _ => X86Reg::R15,
-        };
-        self.next += 1;
-        self.map.insert(virt, phys);
-        phys
+    /// Semua register yang dapat dialokasikan.
+    fn all() -> &'static [X86Reg] {
+        &[
+            X86Reg::Rax,
+            X86Reg::Rcx,
+            X86Reg::Rdx,
+            X86Reg::Rbx,
+            X86Reg::Rsi,
+            X86Reg::Rdi,
+            X86Reg::R8,
+            X86Reg::R9,
+            X86Reg::R10,
+            X86Reg::R11,
+            X86Reg::R12,
+            X86Reg::R13,
+            X86Reg::R14,
+            X86Reg::R15,
+        ]
     }
 }
 
@@ -133,7 +113,16 @@ const _CALL_REL32: u8 = 0xE8;
 /// Codegen x86_64: menghasilkan byte kode mesin dari `IrModule`.
 pub struct X86_64Codegen {
     code: Vec<u8>,
-    regs: RegAlloc,
+    /// Offset stack berikutnya (dalam byte, negatif relatif terhadap RBP).
+    next_stack_offset: i32,
+    /// virt -> phys (register yang saat ini menampung virtual register).
+    reg_map: std::collections::HashMap<IrReg, X86Reg>,
+    /// phys -> virt (virtual register yang saat ini ada di register fisik).
+    reg_rev: std::collections::HashMap<X86Reg, IrReg>,
+    /// Register fisik yang nilainya berbeda dari salinan di stack.
+    reg_dirty: std::collections::HashSet<X86Reg>,
+    /// virt -> offset stack (bila sudah di-spill).
+    reg_stack: std::collections::HashMap<IrReg, i32>,
     labels: std::collections::HashMap<String, usize>,
     /// Pendaftaran lompat yang belum terselesaikan: (offset_rel32, nama_label).
     /// offset_rel32 adalah posisi byte pertama dari field rel32 (4 byte).
@@ -145,10 +134,72 @@ impl X86_64Codegen {
     pub fn new() -> Self {
         Self {
             code: Vec::new(),
-            regs: RegAlloc::default(),
+            next_stack_offset: 0,
+            reg_map: std::collections::HashMap::new(),
+            reg_rev: std::collections::HashMap::new(),
+            reg_dirty: std::collections::HashSet::new(),
+            reg_stack: std::collections::HashMap::new(),
             labels: std::collections::HashMap::new(),
             pending_jumps: Vec::new(),
         }
+    }
+
+    /// Pastikan virtual register `virt` berada di register fisik.
+    /// Jika sudah ada, kembalikan register fisiknya. Jika di-spill,
+    /// muat kembali dari stack. Jika belum pernah dialokasi, berikan
+    /// register fisik baru (dengan spilling bila semua register penuh).
+    fn alloc(&mut self, virt: IrReg) -> JniResult<X86Reg> {
+        // Sudah ada di register fisik.
+        if let Some(&phys) = self.reg_map.get(&virt) {
+            return Ok(phys);
+        }
+        // Sudah ada di stack: muat dari stack ke register fisik.
+        if let Some(&offset) = self.reg_stack.get(&virt) {
+            let phys = self.pick_victim()?;
+            self.emit_load_reg_offset(phys, X86Reg::Rbp, offset as i64)?;
+            self.reg_map.insert(virt, phys);
+            self.reg_rev.insert(phys, virt);
+            self.reg_dirty.remove(&phys);
+            return Ok(phys);
+        }
+        // Alokasikan register fisik baru (dengan spilling bila semua penuh).
+        let phys = self.pick_victim()?;
+        self.reg_map.insert(virt, phys);
+        self.reg_rev.insert(phys, virt);
+        self.reg_dirty.insert(phys);
+        Ok(phys)
+    }
+
+    /// Pilih register fisik untuk digunakan. Jika semua penuh, spill satu
+    /// register ke stack terlebih dahulu.
+    fn pick_victim(&mut self) -> JniResult<X86Reg> {
+        // Cari register fisik yang belum digunakan.
+        for &phys in X86Reg::all() {
+            if !self.reg_rev.contains_key(&phys) {
+                return Ok(phys);
+            }
+        }
+        // Semua penuh: spill register pertama (sederhana: tidak ada LRU).
+        let victim = *self.reg_rev.keys().next().unwrap();
+        let victim_virt = self.reg_rev[&victim];
+
+        // Simpan ke stack bila kotor.
+        if self.reg_dirty.contains(&victim) {
+            let offset = self.next_stack_offset;
+            self.next_stack_offset -= 8;
+            self.emit_store_reg_offset(victim, X86Reg::Rbp, offset as i64)?;
+            self.reg_stack.insert(victim_virt, offset);
+            self.reg_dirty.remove(&victim);
+        } else {
+            // Tidak kotor: cukup tulis ke stack agar dapat dimuat kembali nanti.
+            let offset = self.next_stack_offset;
+            self.next_stack_offset -= 8;
+            self.reg_stack.insert(victim_virt, offset);
+        }
+
+        self.reg_rev.remove(&victim);
+        self.reg_map.remove(&victim_virt);
+        Ok(victim)
     }
 
     /// Terjemahkan seluruh `IrModule` ke byte kode x86_64.
@@ -219,12 +270,12 @@ impl X86_64Codegen {
             }
             IrOp::Mov { tujuan, sumber } => match sumber {
                 IrOperand::Reg(src) => {
-                    let dst = self.regs.alloc(*tujuan);
-                    let src = self.regs.alloc(*src);
+                    let dst = self.alloc(*tujuan)?;
+                    let src = self.alloc(*src)?;
                     self.emit_mov_reg_to_reg(dst, src)?;
                 }
                 IrOperand::Imm(imm) => {
-                    let dst = self.regs.alloc(*tujuan);
+                    let dst = self.alloc(*tujuan)?;
                     self.emit_mov_reg_imm(dst, *imm)?;
                 }
             },
@@ -235,7 +286,7 @@ impl X86_64Codegen {
             } => {
                 // dst = kiri + kanan: MOV dst, kiri; ADD dst, kanan
                 let kiri_reg = self.load_operand(kiri.clone())?;
-                let dst = self.regs.alloc(*tujuan);
+                let dst = self.alloc(*tujuan)?;
                 self.emit_mov_reg_to_reg(dst, kiri_reg)?;
                 self.add_reg_operand(dst, kanan.clone())?;
             }
@@ -246,7 +297,7 @@ impl X86_64Codegen {
             } => {
                 // dst = kiri - kanan: MOV dst, kiri; SUB dst, kanan
                 let kiri_reg = self.load_operand(kiri.clone())?;
-                let dst = self.regs.alloc(*tujuan);
+                let dst = self.alloc(*tujuan)?;
                 self.emit_mov_reg_to_reg(dst, kiri_reg)?;
                 self.sub_reg_operand(dst, kanan.clone())?;
             }
@@ -280,10 +331,10 @@ impl X86_64Codegen {
                 // *alamat = nilai: MOV [base + offset], src_reg
                 let base = self.load_operand(alamat.clone())?;
                 let src = match nilai {
-                    IrOperand::Reg(r) => self.regs.alloc(*r),
+                    IrOperand::Reg(r) => self.alloc(*r)?,
                     IrOperand::Imm(v) => {
                         // Imm perlu dimuat ke register terlebih dahulu
-                        let tmp = self.regs.alloc(IrReg(u32::MAX));
+                        let tmp = self.alloc(IrReg(u32::MAX))?;
                         self.emit_mov_reg_imm(tmp, *v)?;
                         tmp
                     }
@@ -297,7 +348,7 @@ impl X86_64Codegen {
             } => {
                 // Xd = *[base + offset]: MOV dst_reg, [base + offset]
                 let base = self.load_operand(alamat.clone())?;
-                let dst = self.regs.alloc(*tujuan);
+                let dst = self.alloc(*tujuan)?;
                 self.emit_load_reg_offset(dst, base, *offset)?;
             }
         }
@@ -307,9 +358,9 @@ impl X86_64Codegen {
     /// Muat operand ke register (jika Imm, buat register baru dan mov imm).
     fn load_operand(&mut self, operand: IrOperand) -> JniResult<X86Reg> {
         match operand {
-            IrOperand::Reg(virt) => Ok(self.regs.alloc(virt)),
+            IrOperand::Reg(virt) => Ok(self.alloc(virt)?),
             IrOperand::Imm(imm) => {
-                let reg = self.regs.alloc(IrReg(u32::MAX)); // register sementara
+                let reg = self.alloc(IrReg(u32::MAX))?; // register sementara
                 self.emit_mov_reg_imm(reg, imm)?;
                 Ok(reg)
             }
@@ -376,7 +427,7 @@ impl X86_64Codegen {
     fn add_reg_operand(&mut self, dst: X86Reg, operand: IrOperand) -> JniResult<()> {
         match operand {
             IrOperand::Reg(src) => {
-                let src_reg = self.regs.alloc(src);
+                let src_reg = self.alloc(src)?;
                 self.add_reg_reg(dst, src_reg)
             }
             IrOperand::Imm(imm) => self.add_reg_imm(dst, imm),
@@ -387,7 +438,7 @@ impl X86_64Codegen {
     fn sub_reg_operand(&mut self, dst: X86Reg, operand: IrOperand) -> JniResult<()> {
         match operand {
             IrOperand::Reg(src) => {
-                let src_reg = self.regs.alloc(src);
+                let src_reg = self.alloc(src)?;
                 self.sub_reg_reg(dst, src_reg)
             }
             IrOperand::Imm(imm) => self.sub_reg_imm(dst, imm),
