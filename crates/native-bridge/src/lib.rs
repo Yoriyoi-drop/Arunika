@@ -17,6 +17,7 @@ use thiserror::Error;
 
 pub mod arm64;
 pub mod codegen;
+pub mod elf;
 pub mod translator;
 pub use arm64::{Arm64Instruction, Arm64OpCategory};
 pub use codegen::{NativeCode, X86_64Codegen};
@@ -25,8 +26,6 @@ pub use translator::{
     IrBasicBlock, IrCondition, IrFunction, IrModule, IrOp, IrOperand, IrReg, terjemahkan_instruksi,
     terjemahkan_urutan,
 };
-
-mod elf;
 
 /// Kesalahan jembatan native.
 #[derive(Debug, Error)]
@@ -618,13 +617,14 @@ impl JavaVm {
     /// sebagai 0), lalu mengembalikan `jint` (versi JNI yang didukung).
     ///
     /// Kode native yang diterjemahkan (ARM64 → x86_64) dapat didaftarkan
-    /// sebagai method native melalui `daftarkan_native_dari_elf`, tetapi
-    /// dieksekusi hanya saat pemanggil secara eksplisit meminta eksekusi
-    /// (melalui `NativeCode::execute` dengan `Arm64Cpu`). `panggil_jni_on_load`
+    /// sebagai method native melalui `daftarkan_native_dari_elf` untuk
+    /// pemanggilan nanti via `panggil_native`. `panggil_jni_on_load`
     /// sendiri TIDAK mengeksekusi kode native secara langsung untuk
-    /// menghindari segfault (SIGSEGV tidak dapat ditangani oleh
-    /// `catch_unwind`). Untuk library kompleks seperti Unity, fungsi
-    /// kembali ke `JNI_VERSION_1_6` (0x00010006).
+    /// menghindari segfault (SIGSEGV tidak dapat ditangani dengan aman
+    /// dalam Rust — `catch_unwind` tidak menangkapnya, dan `setjmp`/
+    /// `longjmp` tidak kompatibel dengan stack frame Rust). Untuk library
+    /// kompleks seperti Unity, fungsi kembali ke `JNI_VERSION_1_6`
+    /// (0x00010006).
     pub fn panggil_jni_on_load(&mut self, nama_library: &str, env_ptr: i64) -> JniResult<JniValue> {
         // Coba daftarkan JNI_OnLoad sebagai method native dari ELF agar
         // simbol tersedia untuk pemanggilan nanti via panggil_native.
