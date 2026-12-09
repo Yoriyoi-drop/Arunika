@@ -146,6 +146,7 @@ impl X86Reg {
     }
 
     /// Semua register integer yang dapat dialokasikan.
+    /// R10 dikecualikan — digunakan untuk pointer ke memori ARM64 (mem_ptr).
     fn all_int() -> &'static [X86Reg] {
         &[
             X86Reg::Rax,
@@ -156,7 +157,6 @@ impl X86Reg {
             X86Reg::Rdi,
             X86Reg::R8,
             X86Reg::R9,
-            X86Reg::R10,
             X86Reg::R11,
             X86Reg::R12,
             X86Reg::R13,
@@ -552,7 +552,8 @@ impl X86_64Codegen {
                 nilai,
                 offset,
             } => {
-                // *alamat = nilai: MOV [base + offset], src_reg
+                // *alamat = nilai: MOV [mem_ptr + base + offset], src_reg
+                // mem_ptr selalu di R10 (disetel oleh pemanggil execute).
                 let base = self.load_operand(alamat.clone())?;
                 let src = match nilai {
                     IrOperand::Reg(r) => self.alloc(*r)?,
@@ -563,17 +564,17 @@ impl X86_64Codegen {
                         tmp
                     }
                 };
-                self.emit_store_reg_offset(base, src, *offset)?;
+                self.emit_store_to_mem(base, src, *offset)?;
             }
             IrOp::LoadMem {
                 tujuan,
                 alamat,
                 offset,
             } => {
-                // Xd = *[base + offset]: MOV dst_reg, [base + offset]
+                // Xd = *[mem_ptr + base + offset]: MOV dst_reg, [mem_ptr + base + offset]
                 let base = self.load_operand(alamat.clone())?;
                 let dst = self.alloc(*tujuan)?;
-                self.emit_load_reg_offset(dst, base, *offset)?;
+                self.emit_load_from_mem(dst, base, *offset)?;
             }
         }
         Ok(())
@@ -857,6 +858,48 @@ impl X86_64Codegen {
         Ok(())
     }
 
+    /// Emit `MOV dst_reg, [mem_ptr + base + offset]` (muat dari memori ARM64).
+    ///
+    /// `mem_ptr` selalu berada di X86Reg::R10 (disediakan oleh pemanggil).
+    /// `base` berisi alamat virtual ARM64, `offset` adalah immediate ditambahkan.
+    /// Alamat host = mem_ptr + alamat_ARM64 + offset.
+    fn emit_load_from_mem(&mut self, dst: X86Reg, base: X86Reg, offset: i64) -> JniResult<()> {
+        // REX: W=1, R=dst[3], X=base[3], B=1 (R10 = mem_ptr)
+        let rex_r = if dst.needs_rex() { 1 } else { 0 };
+        let rex_x = if base.needs_rex() { 1 } else { 0 };
+        let rex: u8 = 0x48 | (rex_r << 2) | (rex_x << 1) | 1;
+        self.emit_byte(rex);
+        self.emit_byte(0x8B); // MOV r64, r/m64
+        // ModR/M: mod=00 (disp32), reg=dst, r/m=100 (SIB follows)
+        self.emit_modrm(0, dst.code(), 0x04);
+        // SIB: scale=00 (×1), index=base[2:0], base=010 (R10 = mem_ptr, extended by REX.B)
+        let sib = (base.code() & 0x7) << 3 | 0x02;
+        self.emit_byte(sib);
+        // disp32
+        self.emit_bytes(&(offset as i32).to_le_bytes());
+        Ok(())
+    }
+
+    /// Emit `MOV [mem_ptr + base + offset], src_reg` (simpan register ke memori ARM64).
+    ///
+    /// `mem_ptr` selalu berada di X86Reg::R10.
+    fn emit_store_to_mem(&mut self, base: X86Reg, src: X86Reg, offset: i64) -> JniResult<()> {
+        // REX: W=1, R=src[3] (source in reg field), X=base[3], B=1 (R10 = mem_ptr)
+        let rex_r = if src.needs_rex() { 1 } else { 0 };
+        let rex_x = if base.needs_rex() { 1 } else { 0 };
+        let rex: u8 = 0x48 | (rex_r << 2) | (rex_x << 1) | 1;
+        self.emit_byte(rex);
+        self.emit_byte(0x89); // MOV r/m64, r64
+        // ModR/M: mod=00 (disp32), reg=src, r/m=100 (SIB follows)
+        self.emit_modrm(0, src.code(), 0x04);
+        // SIB: scale=00 (×1), index=base[2:0], base=010 (R10 = mem_ptr, extended by REX.B)
+        let sib = (base.code() & 0x7) << 3 | 0x02;
+        self.emit_byte(sib);
+        // disp32
+        self.emit_bytes(&(offset as i32).to_le_bytes());
+        Ok(())
+    }
+
     /// Ukuran dalam byte yang akan dihasilkan oleh satu `IrOp`.
     fn op_size(&self, op: &IrOp) -> usize {
         match op {
@@ -879,32 +922,14 @@ impl X86_64Codegen {
             IrOp::JmpCond { .. } => 6, // 0x0F + opcode + rel32
             IrOp::Label { .. } => 0,
             IrOp::Call { .. } => 10 + 3, // MOV RAX, imm64 (10 bytes) + CALL RAX (3 bytes)
-            IrOp::StoreMem { offset, .. } => {
-                let offset = *offset;
-                if offset == 0 {
-                    3 // REX + opcode + modrm (asumsi base != R13/Rbp)
-                } else if offset >= i8::MIN as i64 && offset <= i8::MAX as i64 {
-                    4 // REX + opcode + modrm + disp8
-                } else {
-                    7 // REX + opcode + modrm + disp32
-                }
-            }
-            IrOp::LoadMem { offset, .. } => {
-                let offset = *offset;
-                if offset == 0 {
-                    3 // REX + opcode + modrm (asumsi base != R13/Rbp)
-                } else if offset >= i8::MIN as i64 && offset <= i8::MAX as i64 {
-                    4 // REX + opcode + modrm + disp8
-                } else {
-                    7 // REX + opcode + modrm + disp32
-                }
-            }
-            IrOp::FMov { .. } => 4, // REX + F2 0F 10 + modrm
-            IrOp::FAdd { .. } => 4, // REX + F2 0F 58 + modrm
-            IrOp::FSub { .. } => 4, // REX + F2 0F 5C + modrm
-            IrOp::FMul { .. } => 4, // REX + F2 0F 59 + modrm
-            IrOp::FDiv { .. } => 4, // REX + F2 0F 5E + modrm
-            IrOp::FCmp { .. } => 4, // REX + 66 0F 2E + modrm
+            IrOp::StoreMem { .. } => 8,  // REX + opcode + modrm + SIB + disp32
+            IrOp::LoadMem { .. } => 8,   // REX + opcode + modrm + SIB + disp32
+            IrOp::FMov { .. } => 4,      // REX + F2 0F 10 + modrm
+            IrOp::FAdd { .. } => 4,      // REX + F2 0F 58 + modrm
+            IrOp::FSub { .. } => 4,      // REX + F2 0F 5C + modrm
+            IrOp::FMul { .. } => 4,      // REX + F2 0F 59 + modrm
+            IrOp::FDiv { .. } => 4,      // REX + F2 0F 5E + modrm
+            IrOp::FCmp { .. } => 4,      // REX + 66 0F 2E + modrm
         }
     }
 
@@ -1006,16 +1031,17 @@ impl NativeCode {
     ///
     /// Argumen Int/Long dari `args` ditulis ke register X0-X5 CPU ARM64,
     /// lalu di-pass ke register x86_64 RDI-R9 (System V AMD64 ABI) saat
-    /// memanggil kode mesin yang diterjemahkan. Nilai kembali dibaca dari
-    /// x86_64 RAX dan disimpan ke CPU X0, lalu dikembalikan sebagai
-    /// `JniValue::Int`.
+    /// memanggil kode mesin yang diterjemahkan. Pointer ke `Arm64Cpu.mem`
+    /// di-pass ke R10 untuk instruksi load/store (LDR/STR). Nilai kembali
+    /// dibaca dari x86_64 RAX dan disimpan ke CPU X0, lalu dikembalikan
+    /// sebagai `JniValue::Int`.
     ///
     /// Pemanggilan dibungkus dengan `std::panic::catch_unwind` sehingga
     /// panic dari kode native tidak menjatuhkan host (crash isolation,
     /// fase 4 Production). Jika panic terjadi, mengembalikan error
     /// `JniError::NativeCrash` yang dapat dilaporkan ke crash-reporter.
     pub fn execute(&self, cpu: &mut Arm64Cpu, args: &[JniValue]) -> JniResult<JniValue> {
-        type NativeFn = extern "C" fn(i64, i64, i64, i64, i64, i64) -> i64;
+        type NativeFn = extern "C" fn(i64, i64, i64, i64, i64, i64, i64) -> i64;
         let func: NativeFn = unsafe { std::mem::transmute(self.mmap_addr) };
 
         // Tulis argumen JNI ke register ARM64 X0-X5.
@@ -1039,9 +1065,10 @@ impl NativeCode {
         let d = cpu.baca_x(3) as i64;
         let e = cpu.baca_x(4) as i64;
         let f = cpu.baca_x(5) as i64;
+        let g = cpu.mem.as_mut_ptr() as i64; // R10: pointer ke memori ARM64
 
         let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| func(a, b, c, d, e, f)));
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| func(a, b, c, d, e, f, g)));
 
         match result {
             Ok(value) => {
@@ -1094,6 +1121,7 @@ impl NativeCode {
         let d = get_int(args, 3);
         let e = get_int(args, 4);
         let f = get_int(args, 5);
+        let g = cpu.mem.as_mut_ptr() as i64; // R10: pointer ke memori ARM64
         let mmap_addr = self.mmap_addr;
 
         let result = unsafe {
@@ -1102,10 +1130,10 @@ impl NativeCode {
                     // --- Proses anak ---
                     libc::close(pipefd[0]); // Tutup baca, gunakan tulis
 
-                    type NativeFn = extern "C" fn(i64, i64, i64, i64, i64, i64) -> i64;
+                    type NativeFn = extern "C" fn(i64, i64, i64, i64, i64, i64, i64) -> i64;
                     let func: NativeFn = std::mem::transmute(mmap_addr);
 
-                    let result = func(a, b, c, d, e, f);
+                    let result = func(a, b, c, d, e, f, g);
 
                     // Tulis hasil ke pipe (8 byte little-endian i64).
                     let result_bytes = result.to_le_bytes();
@@ -1421,12 +1449,18 @@ mod tests {
         let mut cg = X86_64Codegen::new();
         let bytes = cg.emit_module(&ir).unwrap();
 
-        // Verify generated code: MOV [base_reg], src_reg = 48 89 ?? (REX.W + MOV r/m64, r64)
-        assert_eq!(bytes.len(), 3);
-        assert_eq!(bytes[0], 0x48); // REX.W
+        // Verify generated code: MOV [mem_ptr + base_reg + 0], src_reg
+        // REX.W + MOV r/m64, r64 + ModR/M + SIB + disp32(0) = 8 bytes
+        assert_eq!(bytes.len(), 8);
+        assert_eq!(bytes[0], 0x49); // REX.W + REX.B (R10 = mem_ptr)
         assert_eq!(bytes[1], 0x89); // MOV r/m64, r64
-        assert_eq!(bytes[2] & 0xC7, 0x00); // mod=00 (no displacement), r/m = base_reg
-        assert_ne!(bytes[2] >> 3, 0); // reg field != 0 (src register)
+        assert_eq!(bytes[2] >> 6, 0); // mod=00 (disp32=0)
+        assert_eq!(bytes[2] & 0x07, 0x04); // r/m = 100 (SIB follows)
+        // SIB: scale=00, index=allocated_reg[2:0], base=010 (R10 = mem_ptr)
+        assert_eq!(bytes[3] & 0x07, 0x02); // SIB base = 010 (R10), extended by REX.B
+        // SIB index = allocated reg for X1
+        // disp32 = 0
+        assert_eq!(&bytes[4..8], &[0x00, 0x00, 0x00, 0x00]);
     }
 
     #[test]
@@ -1451,15 +1485,18 @@ mod tests {
         let mut cg = X86_64Codegen::new();
         let bytes = cg.emit_module(&ir).unwrap();
 
-        // Verify generated code: MOV [base_reg + disp8], src_reg = 48 89 ?? 02
-        assert_eq!(bytes.len(), 4);
-        assert_eq!(bytes[0], 0x48); // REX.W
+        // Verify generated code: MOV [mem_ptr + base_reg + disp32], src_reg
+        // REX.W + MOV r/m64, r64 + ModR/M + SIB + disp32(2) = 8 bytes
+        assert_eq!(bytes.len(), 8);
+        assert_eq!(bytes[0], 0x49); // REX.W + REX.B (R10 = mem_ptr)
         assert_eq!(bytes[1], 0x89); // MOV r/m64, r64
-        assert_eq!(bytes[2] >> 6, 1); // mod=01 (disp8)
-        assert_eq!(bytes[2] & 0x07, 0x00); // r/m = base_reg
-        assert_ne!(bytes[2] >> 3, 0); // reg field != 0 (src register)
-        // disp8 = 2
-        assert_eq!(bytes[3], 0x02);
+        assert_eq!(bytes[2] >> 6, 0); // mod=00 (disp32)
+        assert_eq!(bytes[2] & 0x07, 0x04); // r/m = 100 (SIB follows)
+        // SIB: scale=00, index=allocated_reg[2:0], base=010 (R10 = mem_ptr)
+        assert_eq!(bytes[3] & 0x07, 0x02); // SIB base = 010 (R10), extended by REX.B
+        // SIB index = allocated reg for X1
+        // disp32 = 2
+        assert_eq!(&bytes[4..8], &[0x02, 0x00, 0x00, 0x00]);
     }
 
     #[test]
@@ -1499,15 +1536,20 @@ mod tests {
         let mut cg = X86_64Codegen::new();
         let bytes = cg.emit_module(&ir).unwrap();
 
-        // Verify: MOV [base + disp8], src (4 bytes) + JMP rel32 (5 bytes) + RET (1 byte) = 10 bytes
-        assert_eq!(bytes.len(), 10);
-        assert_eq!(bytes[0], 0x48); // REX.W
+        // Verify: MOV [mem_ptr + base + disp32], src (8 bytes) + JMP rel32 (5 bytes) + RET (1 byte) = 14 bytes
+        assert_eq!(bytes.len(), 14);
+        assert_eq!(bytes[0], 0x49); // REX.W + REX.B (R10 = mem_ptr)
         assert_eq!(bytes[1], 0x89); // MOV r/m64, r64
-        assert_eq!(bytes[2] >> 6, 1); // mod=01 (disp8)
-        assert_eq!(bytes[3], 0x02); // disp8 = 2
-        assert_eq!(bytes[4], 0xE9); // JMP rel32
-        assert_eq!(bytes[9], 0xC3); // RET
-        // rel32 = target(9) - (rel32_offset(5) + 4) = 0
-        assert_eq!(&bytes[5..9], &[0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(bytes[2] >> 6, 0); // mod=00 (disp32)
+        assert_eq!(bytes[2] & 0x07, 0x04); // r/m = 100 (SIB follows)
+        // SIB: scale=00, index=allocated_reg[2:0], base=010 (R10 = mem_ptr)
+        assert_eq!(bytes[3] & 0x07, 0x02); // SIB base = 010 (R10), extended by REX.B
+        // SIB index = allocated reg for X1
+        // disp32 = 2
+        assert_eq!(&bytes[4..8], &[0x02, 0x00, 0x00, 0x00]);
+        assert_eq!(bytes[8], 0xE9); // JMP rel32
+        assert_eq!(bytes[13], 0xC3); // RET
+        // rel32 = target(13) - (rel32_offset(9) + 4) = 0
+        assert_eq!(&bytes[9..13], &[0x00, 0x00, 0x00, 0x00]);
     }
 }
