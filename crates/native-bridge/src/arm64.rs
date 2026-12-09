@@ -12,8 +12,10 @@ pub enum Arm64OpCategory {
     Branch,
     /// Instruksi muat/simpan (LDR, STR, LDUR, STUR, LDP, STP, dll)
     LoadStore,
-    /// Instruksi pemrosesan data (ADD, SUB, AND, ORR, EOR, MOV, dll)
+    /// Instruksi pemrosesan data integer (ADD, SUB, AND, ORR, EOR, MOV, dll)
     DataProcessing,
+    /// Instruksi pemrosesan data floating point (FADD, FSUB, FMUL, FDIV, FMOV, FCMP, dll)
+    FloatProcessing,
     /// Instruksi sistem (SVC, HLT, WFI, MSR, MRS, dll)
     System,
     /// Instruksi yang belum diklasifikasikan (perlu translasi lanjut)
@@ -42,7 +44,9 @@ impl Arm64Instruction {
 
     /// Dekode instruksi dari nilai u32 mentah.
     pub fn dari_raw(raw: u32) -> Self {
-        let kategori = if Self::is_branch(raw) {
+        let kategori = if Self::is_float_processing(raw) {
+            Arm64OpCategory::FloatProcessing
+        } else if Self::is_branch(raw) {
             Arm64OpCategory::Branch
         } else if Self::is_load_store(raw) {
             Arm64OpCategory::LoadStore
@@ -112,10 +116,21 @@ impl Arm64Instruction {
 
     /// Apakah instruksi adalah pemrosesan data (ADD, SUB, AND, ORR, EOR, MOV).
     fn is_data_processing(raw: u32) -> bool {
-        // Data processing: bit[30]=0 && bit[29]=0 && bit[28]=0
+        // Data processing integer: bit[30]=0 && bit[29]=0 && bit[28]=0
         // nibble [31:28] = sf000 → 0x0 (32-bit) or 0x8 (64-bit)
         let nibble = (raw >> 28) & 0xF;
         (nibble & 0x7) == 0x0
+    }
+
+    /// Apakah instruksi adalah pemrosesan data floating point scalar (FADD, FSUB, FMUL, FDIV).
+    ///
+    /// Encoding ARM64 scalar FP data processing:
+    ///   bit[31] = sf (0=single, 1=double)
+    ///   bit[30:29] = opc (00=add, 01=sub, 10=mul, 11=div)
+    ///   bit[23] = 1 (FP type indicator)
+    ///   bit[22:21] = 10 (scalar data processing)
+    fn is_float_processing(raw: u32) -> bool {
+        (raw >> 23) & 1 == 1 && (raw >> 21) & 3 == 2
     }
 
     /// Ekstrak register tujuan (Rd) dari instruksi data processing / load-store.
@@ -149,6 +164,36 @@ impl Arm64Instruction {
     pub fn is_svc(&self) -> bool {
         // SVC: bits [31:24] = 11010000 = 0xD4
         (self.raw >> 24) & 0xFF == 0xD4
+    }
+
+    /// Ekstrak bit sf (precision): 0 = single (32-bit), 1 = double (64-bit).
+    pub fn sf(&self) -> bool {
+        (self.raw >> 31) & 1 == 1
+    }
+
+    /// Ekstrak field opc untuk instruksi floating point: 00=add, 01=sub, 10=mul, 11=div.
+    pub fn fopc(&self) -> u32 {
+        (self.raw >> 29) & 3
+    }
+
+    /// Apakah instruksi adalah FADD (floating point add).
+    pub fn is_fadd(&self) -> bool {
+        Arm64Instruction::is_float_processing(self.raw) && self.fopc() == 0
+    }
+
+    /// Apakah instruksi adalah FSUB (floating point subtract).
+    pub fn is_fsub(&self) -> bool {
+        Arm64Instruction::is_float_processing(self.raw) && self.fopc() == 1
+    }
+
+    /// Apakah instruksi adalah FMUL (floating point multiply).
+    pub fn is_fmul(&self) -> bool {
+        Arm64Instruction::is_float_processing(self.raw) && self.fopc() == 2
+    }
+
+    /// Apakah instruksi adalah FDIV (floating point divide).
+    pub fn is_fdiv(&self) -> bool {
+        Arm64Instruction::is_float_processing(self.raw) && self.fopc() == 3
     }
 }
 
@@ -200,6 +245,59 @@ mod tests {
         assert_eq!(inst.kategori, Arm64OpCategory::DataProcessing);
         assert!(!inst.mengubah_alur);
         assert!(!inst.mengakses_memori);
+    }
+
+    #[test]
+    fn decode_float_add_double() {
+        // FADD D0, D1, D2 = sf=1, opc=00, type=1, scalar=10, Rm=2, Rn=1, Rd=0
+        // raw = 0x80C20020
+        let inst = Arm64Instruction::dari_raw(0x80C20020);
+        assert_eq!(inst.kategori, Arm64OpCategory::FloatProcessing);
+        assert!(inst.sf());
+        assert!(inst.is_fadd());
+        assert!(!inst.is_fsub());
+        assert!(!inst.is_fmul());
+        assert!(!inst.is_fdiv());
+    }
+
+    #[test]
+    fn decode_float_sub_double() {
+        // FSUB D0, D1, D2 = sf=1, opc=01, type=1, scalar=10, Rm=2, Rn=1, Rd=0
+        // raw = 0xA0C20020
+        let inst = Arm64Instruction::dari_raw(0xA0C20020);
+        assert_eq!(inst.kategori, Arm64OpCategory::FloatProcessing);
+        assert!(inst.sf());
+        assert!(inst.is_fsub());
+    }
+
+    #[test]
+    fn decode_float_mul_double() {
+        // FMUL D0, D1, D2 = sf=1, opc=10, type=1, scalar=10, Rm=2, Rn=1, Rd=0
+        // raw = 0xC0C20020
+        let inst = Arm64Instruction::dari_raw(0xC0C20020);
+        assert_eq!(inst.kategori, Arm64OpCategory::FloatProcessing);
+        assert!(inst.sf());
+        assert!(inst.is_fmul());
+    }
+
+    #[test]
+    fn decode_float_div_double() {
+        // FDIV D0, D1, D2 = sf=1, opc=11, type=1, scalar=10, Rm=2, Rn=1, Rd=0
+        // raw = 0xE0C20020
+        let inst = Arm64Instruction::dari_raw(0xE0C20020);
+        assert_eq!(inst.kategori, Arm64OpCategory::FloatProcessing);
+        assert!(inst.sf());
+        assert!(inst.is_fdiv());
+    }
+
+    #[test]
+    fn decode_float_add_single() {
+        // FADD S0, S1, S2 = sf=0, opc=00, type=1, scalar=10, Rm=2, Rn=1, Rd=0
+        // raw = 0x00C20020
+        let inst = Arm64Instruction::dari_raw(0x00C20020);
+        assert_eq!(inst.kategori, Arm64OpCategory::FloatProcessing);
+        assert!(!inst.sf());
+        assert!(inst.is_fadd());
     }
 
     #[test]

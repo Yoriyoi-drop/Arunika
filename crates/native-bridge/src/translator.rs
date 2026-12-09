@@ -16,20 +16,48 @@ pub enum IrOp {
     /// Tidak melakukan apa-apa (placeholder untuk instruksi yang tidak
     /// dapat diterjemahkan).
     Nop,
-    /// Pindahkan nilai dari sumber ke tujuan.
+    /// Pindahkan nilai integer dari sumber ke tujuan.
     Mov { tujuan: IrReg, sumber: IrOperand },
-    /// Tambahkan dua operand.
+    /// Pindahkan nilai floating point dari sumber ke tujuan.
+    FMov { tujuan: IrReg, sumber: IrOperand },
+    /// Tambahkan dua operand integer.
     Add {
         tujuan: IrReg,
         kiri: IrOperand,
         kanan: IrOperand,
     },
-    /// Kurangkan dua operand.
+    /// Kurangkan dua operand integer.
     Sub {
         tujuan: IrReg,
         kiri: IrOperand,
         kanan: IrOperand,
     },
+    /// Tambahkan dua operand floating point.
+    FAdd {
+        tujuan: IrReg,
+        kiri: IrOperand,
+        kanan: IrOperand,
+    },
+    /// Kurangkan dua operand floating point.
+    FSub {
+        tujuan: IrReg,
+        kiri: IrOperand,
+        kanan: IrOperand,
+    },
+    /// Kalikan dua operand floating point.
+    FMul {
+        tujuan: IrReg,
+        kiri: IrOperand,
+        kanan: IrOperand,
+    },
+    /// Bagi dua operand floating point.
+    FDiv {
+        tujuan: IrReg,
+        kiri: IrOperand,
+        kanan: IrOperand,
+    },
+    /// Bandingkan dua operand floating point (setel flag kondisi).
+    FCmp { kiri: IrOperand, kanan: IrOperand },
     /// Panggil fungsi.
     Call { alamat: u64 },
     /// Kembali dari fungsi.
@@ -171,12 +199,49 @@ pub fn terjemahkan_instruksi(
             }
         }
         Arm64OpCategory::DataProcessing => {
-            // Pemrosesan data lainnya: model sebagai ADD generik.
+            // Pemrosesan data integer lainnya: model sebagai ADD generik.
             Ok(vec![IrOp::Add {
                 tujuan: IrReg(inst.rd()),
                 kiri: IrOperand::Reg(IrReg(inst.rn())),
                 kanan: IrOperand::Reg(IrReg(inst.rm())),
             }])
+        }
+        Arm64OpCategory::FloatProcessing => {
+            // Pemrosesan data floating point scalar.
+            let tujuan = IrReg(inst.rd());
+            let kiri = IrOperand::Reg(IrReg(inst.rn()));
+            let kanan = IrOperand::Reg(IrReg(inst.rm()));
+            if inst.is_fadd() {
+                Ok(vec![IrOp::FAdd {
+                    tujuan,
+                    kiri,
+                    kanan,
+                }])
+            } else if inst.is_fsub() {
+                Ok(vec![IrOp::FSub {
+                    tujuan,
+                    kiri,
+                    kanan,
+                }])
+            } else if inst.is_fmul() {
+                Ok(vec![IrOp::FMul {
+                    tujuan,
+                    kiri,
+                    kanan,
+                }])
+            } else if inst.is_fdiv() {
+                Ok(vec![IrOp::FDiv {
+                    tujuan,
+                    kiri,
+                    kanan,
+                }])
+            } else {
+                // FP instruksi lain (FMOV, FCMP, dll): model sebagai FMov generik
+                Ok(vec![IrOp::FMov {
+                    tujuan,
+                    sumber: kanan,
+                }])
+            }
         }
         Arm64OpCategory::Unknown => {
             // Instruksi tidak diketahui: no-op dengan catatan
@@ -349,5 +414,69 @@ mod tests {
         let modul = terjemahkan_urutan(&instruksi, &simbol);
         assert_eq!(modul.fungsi.len(), 1);
         assert!(!modul.fungsi[0].blok.is_empty());
+    }
+
+    #[test]
+    fn terjemahkan_float_add() {
+        // FADD D0, D1, D2 = 0x80C20020
+        let inst = Arm64Instruction::dari_raw(0x80C20020);
+        let ops = terjemahkan_instruksi(&inst, 0x1000, None).unwrap();
+        assert_eq!(ops.len(), 1);
+        assert!(matches!(
+            ops[0],
+            IrOp::FAdd {
+                tujuan,
+                kiri: IrOperand::Reg(kiri),
+                kanan: IrOperand::Reg(kanan),
+            } if tujuan.0 == 0 && kiri.0 == 1 && kanan.0 == 2
+        ));
+    }
+
+    #[test]
+    fn terjemahkan_float_sub() {
+        // FSUB D0, D1, D2 = 0xA0C20020
+        let inst = Arm64Instruction::dari_raw(0xA0C20020);
+        let ops = terjemahkan_instruksi(&inst, 0x1000, None).unwrap();
+        assert_eq!(ops.len(), 1);
+        assert!(matches!(
+            ops[0],
+            IrOp::FSub {
+                tujuan,
+                kiri: IrOperand::Reg(kiri),
+                kanan: IrOperand::Reg(kanan),
+            } if tujuan.0 == 0 && kiri.0 == 1 && kanan.0 == 2
+        ));
+    }
+
+    #[test]
+    fn terjemahkan_float_mul() {
+        // FMUL D0, D1, D2 = 0xC0C20020
+        let inst = Arm64Instruction::dari_raw(0xC0C20020);
+        let ops = terjemahkan_instruksi(&inst, 0x1000, None).unwrap();
+        assert_eq!(ops.len(), 1);
+        assert!(matches!(
+            ops[0],
+            IrOp::FMul {
+                tujuan,
+                kiri: IrOperand::Reg(kiri),
+                kanan: IrOperand::Reg(kanan),
+            } if tujuan.0 == 0 && kiri.0 == 1 && kanan.0 == 2
+        ));
+    }
+
+    #[test]
+    fn terjemahkan_float_div() {
+        // FDIV D0, D1, D2 = 0xE0C20020
+        let inst = Arm64Instruction::dari_raw(0xE0C20020);
+        let ops = terjemahkan_instruksi(&inst, 0x1000, None).unwrap();
+        assert_eq!(ops.len(), 1);
+        assert!(matches!(
+            ops[0],
+            IrOp::FDiv {
+                tujuan,
+                kiri: IrOperand::Reg(kiri),
+                kanan: IrOperand::Reg(kanan),
+            } if tujuan.0 == 0 && kiri.0 == 1 && kanan.0 == 2
+        ));
     }
 }

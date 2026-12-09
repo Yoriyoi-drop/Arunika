@@ -13,6 +13,7 @@ arunika-audio-manager = { path = "../audio-manager" }
 arunika-service-broker = { path = "../service-broker" }
 arunika-threading = { path = "../threading" }
 arunika-native-bridge = { path = "../native-bridge" }
+arunika-resource-manager = { path = "../resource-manager" }
 arunika-crash-reporter = { path = "../crash-reporter" }
 md5 = "0.7"
 num-bigint = "0.4"

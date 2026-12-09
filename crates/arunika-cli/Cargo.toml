@@ -6,12 +6,14 @@ publish = false
 
 [dependencies]
 arunika-apk-loader = { path = "../apk-loader" }
+arunika-activity-runtime = { path = "../activity-runtime" }
 arunika-compat-db = { path = "../compat-db" }
 arunika-dex-engine = { path = "../dex-engine" }
 arunika-framework-api = { path = "../framework-api" }
 arunika-graphics-engine = { path = "../graphics-engine" }
 arunika-host-linux = { path = "../host-linux" }
 arunika-crash-reporter = { path = "../crash-reporter" }
+arunika-sandbox-manager = { path = "../sandbox-manager" }
 libc = "0.2"
 serde_json = "1"
 

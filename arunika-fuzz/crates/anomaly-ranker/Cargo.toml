@@ -1,0 +1,8 @@
+[package]
+name = "arunika-fuzz-anomaly-ranker"
+version = "1.0.0"
+edition = "2024"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+arunika-fuzz-worker-supervisor = { path = "../worker-supervisor" }

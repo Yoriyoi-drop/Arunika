@@ -177,6 +177,10 @@ pub enum DexError {
         pc: u32,
         opcode: u8,
     },
+    UnsupportedInstruction {
+        pc: u32,
+        opcode: u8,
+    },
     InvalidBranch {
         pc: u32,
         offset: i32,
@@ -291,6 +295,9 @@ impl std::fmt::Display for DexError {
                 write!(f, "method tidak memiliki kode: {class}#{method}{signature}")
             }
             DexError::InvalidInstruction { pc, opcode } => {
+                write!(f, "instruksi tidak didukung 0x{opcode:02x} pada pc {pc}")
+            }
+            DexError::UnsupportedInstruction { pc, opcode } => {
                 write!(f, "instruksi tidak didukung 0x{opcode:02x} pada pc {pc}")
             }
             DexError::InvalidBranch { pc, offset } => {
@@ -1563,6 +1570,72 @@ mod tests {
             .execute_method("Lhzasi;Lhzasi;", "onCreate")
             .expect_err("method fiktif harus ditolak");
         assert!(matches!(error, DexError::MethodNotFound { .. }));
+    }
+
+    #[test]
+    fn metode_native_tidak_ditemukan_mengembalikan_int_nol() {
+        use arunika_test_fixtures::dex::{
+            ACC_PUBLIC, ACC_STATIC, ClassSpec, MethodSpec, build_dex_with_symbols, insn,
+        };
+
+        // Resolver yang tidak menyediakan method native apa pun.
+        #[derive(Debug)]
+        struct TanpaResolver;
+        impl NativeResolver for TanpaResolver {
+            fn invoke_static(
+                &self,
+                _: &str,
+                _: &str,
+                _: &[Value],
+            ) -> Option<Result<Value, String>> {
+                None
+            }
+        }
+
+        // Build DEX dengan method native (tanpa body/kode) di class B,
+        // dan method di class A yang memanggil B.nativeMethod.
+        let build = |native_method_idx: u16| {
+            let b_class = ClassSpec::new("LB;", Some("Ljava/lang/Object;"))
+                .with_method(MethodSpec::new("nativeMethod", ACC_PUBLIC, &[], "V"));
+            let a_class = ClassSpec::new("LA;", Some("Ljava/lang/Object;")).with_method(
+                MethodSpec::new("callNative", ACC_PUBLIC | ACC_STATIC, &[], "V")
+                    .registers(1)
+                    .ins(1)
+                    .body(
+                        [
+                            insn::invoke_static(native_method_idx, &[]),
+                            insn::return_(0),
+                        ]
+                        .concat(),
+                    ),
+            );
+            build_dex_with_symbols(&[b_class, a_class])
+        };
+
+        // Probe untuk mendapatkan method index, lalu build ulang dengan index benar.
+        let probe = build(0);
+        let native_method_idx = probe.method_index("LB;", "nativeMethod");
+
+        let data = build(native_method_idx).bytes;
+        let dex = parse_bytes(&data, "test.dex").expect("harus parse");
+        let mut engine = DexEngine::new(dex);
+        engine.set_native_resolver(Box::new(TanpaResolver));
+
+        // Eksekusi callNative - seharusnya mengembalikan Int(0) karena nativeMethod
+        // tidak tersedia di resolver, bukan gagal dengan error.
+        let result = engine.execute_method_values("LA;", "callNative", &[]);
+        assert!(
+            result.is_ok(),
+            "eksekusi harus berhasil meski native method tidak tersedia: {:?}",
+            result.err()
+        );
+        match result.unwrap() {
+            ExecutionOutcome {
+                return_value: Some(Value::Int(0)),
+                ..
+            } => {}
+            other => panic!("harus mengembalikan Int(0), mendapat {:?}", other),
+        }
     }
 
     #[test]

@@ -1,0 +1,16 @@
+[package]
+name = "arunika-fuzz-cli"
+version = "1.0.0"
+edition = "2024"
+
+[[bin]]
+name = "arunika-fuzz"
+path = "src/main.rs"
+
+[dependencies]
+arunika-fuzz-orchestrator = { path = "../fuzz-orchestrator" }
+arunika-fuzz-worker-supervisor = { path = "../worker-supervisor" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+clap = { version = "4", features = ["derive"] }

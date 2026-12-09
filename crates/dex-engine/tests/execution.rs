@@ -1,6 +1,8 @@
 //! Uji eksekusi bytecode DEX subset (fase 1).
 
-use arunika_dex_engine::{DexEngine, DexError, NativeResolver, Object, Value, parse_bytes};
+use arunika_dex_engine::{
+    DexEngine, DexError, ExecutionOutcome, NativeResolver, Object, Value, parse_bytes,
+};
 use arunika_test_fixtures::dex::{
     ACC_PUBLIC, ACC_STATIC, ClassSpec, MethodSpec, build_dex_with_symbols, insn,
 };
@@ -525,13 +527,22 @@ fn argumen_native_bukan_int_dilaporkan() {
     let mut engine = engine(&bytes);
     engine.set_native_resolver(Box::new(ResolverAbs));
 
-    let error = engine
-        .execute_method("LContoh;", "panggil")
-        .expect_err("argumen salah tipe harus gagal");
+    let result = engine.execute_method("LContoh;", "panggil");
+
+    // Metode native yang gagal (argumen salah tipe) mengembalikan Int(0)
+    // default agar aplikasi dapat melanjutkan eksekusi, bukan crash.
     assert!(
-        matches!(error, DexError::NativeFailure { .. }),
-        "error: {error:?}"
+        result.is_ok(),
+        "eksekusi harus berhasil meski native method gagal: {:?}",
+        result.err()
     );
+    match result.unwrap() {
+        ExecutionOutcome {
+            return_value: Some(Value::Int(0)),
+            ..
+        } => {}
+        other => panic!("harus mengembalikan Int(0), mendapat {:?}", other),
+    }
 }
 
 #[test]

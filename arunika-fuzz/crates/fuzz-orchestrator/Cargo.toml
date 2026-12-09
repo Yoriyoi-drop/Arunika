@@ -1,0 +1,21 @@
+[package]
+name = "arunika-fuzz-orchestrator"
+version = "1.0.0"
+edition = "2024"
+
+[dependencies]
+arunika-fuzz-corpus-store = { path = "../corpus-store" }
+arunika-fuzz-worker-supervisor = { path = "../worker-supervisor" }
+arunika-fuzz-telemetry-core = { path = "../telemetry-core" }
+arunika-fuzz-memory-oracle = { path = "../memory-oracle" }
+arunika-fuzz-frame-oracle = { path = "../frame-oracle" }
+arunika-fuzz-resource-oracle = { path = "../resource-oracle" }
+arunika-fuzz-differential-oracle = { path = "../differential-oracle" }
+arunika-fuzz-anomaly-ranker = { path = "../anomaly-ranker" }
+arunika-fuzz-testcase-minimizer = { path = "../testcase-minimizer" }
+arunika-fuzz-regression-db = { path = "../regression-db" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }

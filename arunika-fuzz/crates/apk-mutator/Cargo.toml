@@ -1,0 +1,13 @@
+[package]
+name = "arunika-fuzz-apk-mutator"
+version = "1.0.0"
+edition = "2024"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+zip = { version = "2", features = ["deflate"] }
+rand = "0.8"
+thiserror = "1"
+
+[dev-dependencies]
+tempfile = "3"

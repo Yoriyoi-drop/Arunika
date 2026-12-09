@@ -10,16 +10,25 @@ arunika-service-broker = { path = "../service-broker" }
 arunika-audio-manager = { path = "../audio-manager" }
 arunika-graphics-engine = { path = "../graphics-engine" }
 arunika-sandbox-manager = { path = "../sandbox-manager" }
+arunika-framework-api = { path = "../framework-api" }
 libc = "0.2"
-minifb = "0.25"
 serde = { version = "1", features = ["derive"] }
 thiserror = "1"
 wgpu = "30"
+pollster = "0.3"
 cudarc = { version = "0.19", optional = true }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+seccomp = "0.1"
+wayland-client = { version = "0.31", optional = true }
+x11-dl = { version = "2.19", optional = true }
+minifb = { version = "0.25", optional = true }
 
 [features]
-cuda = ["dep:cudarc"]
+default = ["minifb"]
+cuda = ["dep:cudarc", "cudarc/cuda-12040"]
+wayland = ["dep:wayland-client"]
+x11 = ["dep:x11-dl"]
+minifb = ["dep:minifb"]
 
 [dev-dependencies]
 arunika-test-fixtures = { path = "../test-fixtures" }

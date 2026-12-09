@@ -169,7 +169,7 @@ fn berkas_tidak_ada_gagal_dengan_exit_1() {
 
 #[test]
 fn perintah_tidak_dikenal_gagal_dengan_exit_2() {
-    let output = run(&["install", "apa-saja.apk"]);
+    let output = run(&["foo", "apa-saja.apk"]);
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("belum tersedia"));
@@ -426,12 +426,20 @@ fn dex_activity() -> Vec<u8> {
     build(probe.method_index("Landroid/app/Activity;", "<init>")).bytes
 }
 fn dex_view_activity() -> Vec<u8> {
-    // Activity yang memanggil setContentView(0) agar runtime membuat
-    // bitmap offscreen dan snapshot host dapat diuji.
-    let build = |super_init: u16, set_content_view: u16| {
+    // Activity yang memanggil Bitmap.createBitmap agar bitmap offscreen
+    // tersedia dan snapshot/host window dapat diuji dengan konten asli
+    // (bukan placeholder biru dari setContentView).
+    let build = |super_init: u16, set_content_view: u16, create_bitmap: u16| {
         let activity = ClassSpec::new("Landroid/app/Activity;", Some("Ljava/lang/Object;"))
             .with_method(MethodSpec::new("setContentView", ACC_PUBLIC, &["I"], "V"))
             .with_method(MethodSpec::new("<init>", ACC_PUBLIC | 0x1_0000, &[], "V"));
+        let bitmap_class = ClassSpec::new("Landroid/graphics/Bitmap;", Some("Ljava/lang/Object;"))
+            .with_method(MethodSpec::new(
+                "createBitmap",
+                ACC_PUBLIC | ACC_STATIC,
+                &["I", "I", "Landroid/graphics/Bitmap$Config;"],
+                "Landroid/graphics/Bitmap;",
+            ));
         let main = ClassSpec::new(
             "Lcom/example/fixture/ViewActivity;",
             Some("Landroid/app/Activity;"),
@@ -444,12 +452,20 @@ fn dex_view_activity() -> Vec<u8> {
         )
         .with_method(
             MethodSpec::new("onCreate", ACC_PUBLIC, &["Landroid/os/Bundle;"], "V")
-                .registers(2)
-                .ins(2)
+                .registers(5)
+                .ins(5)
                 .body(
                     [
+                        // super.onCreate(savedInstanceState)
+                        insn::invoke_direct(super_init, &[0]),
+                        // setContentView(0)
                         insn::const_4(1, 0),
                         insn::invoke_virtual(set_content_view, &[0, 1]),
+                        // Bitmap.createBitmap(4, 4, config)
+                        insn::const_4(2, 4),
+                        insn::const_4(3, 4),
+                        insn::const_4(4, 0),
+                        insn::invoke_static(create_bitmap, &[2, 3, 4]),
                         insn::return_void(),
                     ]
                     .concat(),
@@ -461,13 +477,14 @@ fn dex_view_activity() -> Vec<u8> {
                 .ins(1)
                 .body(insn::return_void()),
         );
-        build_dex_with_symbols(&[activity, main])
+        build_dex_with_symbols(&[activity, bitmap_class, main])
     };
 
-    let probe = build(0, 0);
+    let probe = build(0, 0, 0);
     let super_init = probe.method_index("Landroid/app/Activity;", "<init>");
     let set_content_view = probe.method_index("Landroid/app/Activity;", "setContentView");
-    build(super_init, set_content_view).bytes
+    let create_bitmap = probe.method_index("Landroid/graphics/Bitmap;", "createBitmap");
+    build(super_init, set_content_view, create_bitmap).bytes
 }
 
 fn dex_key_activity() -> Vec<u8> {
@@ -616,7 +633,14 @@ fn e2e_mcgg_apk_kompatibilitas_dan_laporan() {
     assert_eq!(payload["package"], "com.mobilechess.mobapay");
     assert_eq!(
         payload["lifecycle"],
-        serde_json::json!(["onCreate", "onStart", "onResume"])
+        serde_json::json!([
+            "onCreate",
+            "onStart",
+            "onResume",
+            "onPause",
+            "onStop",
+            "onDestroy"
+        ])
     );
     assert_eq!(payload["main_loop_idle"], true);
     assert_eq!(payload["window"]["present"], true);

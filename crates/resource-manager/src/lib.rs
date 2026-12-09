@@ -14,6 +14,9 @@
 use serde::Serialize;
 use thiserror::Error;
 
+mod arsc;
+pub use arsc::parse_arsc;
+
 /// Kesalahan manajemen resource.
 #[derive(Debug, Error)]
 pub enum ResourceError {

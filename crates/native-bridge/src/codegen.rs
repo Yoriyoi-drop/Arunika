@@ -13,6 +13,8 @@ use crate::JniValue;
 use crate::translator::{IrCondition, IrFunction, IrModule, IrOp, IrOperand, IrReg};
 
 /// Register fisik x86_64 yang tersedia untuk alokasi virtual register.
+/// Rbp dikecualikan dari alokasi otomatis (digunakan sebagai frame pointer).
+/// XMM0-XMM15 adalah register floating point (untuk instruksi ARM64 D/S).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[allow(dead_code)]
 enum X86Reg {
@@ -32,10 +34,31 @@ enum X86Reg {
     R15,
     /// Frame pointer (digunakan untuk addressing stack, tidak dialokasikan otomatis).
     Rbp,
+    /// Register floating point XMM0-XMM15.
+    Xmm0,
+    Xmm1,
+    Xmm2,
+    Xmm3,
+    Xmm4,
+    Xmm5,
+    Xmm6,
+    Xmm7,
+    Xmm8,
+    Xmm9,
+    Xmm10,
+    Xmm11,
+    Xmm12,
+    Xmm13,
+    Xmm14,
+    Xmm15,
 }
 
 impl X86Reg {
     /// Kode register dalam encoding ModR/M (3 bit bawah).
+    ///
+    /// Untuk register XMM, kode register sama dengan register integer
+    /// sesuai (XMM0=RAX=0, ..., XMM7=RDI=7, XMM8=RAX=0, dst).
+    /// REX.R/REX.B bit digunakan untuk membedakan XMM8-XMM15.
     fn code(self) -> u8 {
         match self {
             X86Reg::Rax => 0,
@@ -53,10 +76,28 @@ impl X86Reg {
             X86Reg::R14 => 6,
             X86Reg::R15 => 7,
             X86Reg::Rbp => 5,
+            X86Reg::Xmm0 => 0,
+            X86Reg::Xmm1 => 1,
+            X86Reg::Xmm2 => 2,
+            X86Reg::Xmm3 => 3,
+            X86Reg::Xmm4 => 4,
+            X86Reg::Xmm5 => 5,
+            X86Reg::Xmm6 => 6,
+            X86Reg::Xmm7 => 7,
+            X86Reg::Xmm8 => 0,
+            X86Reg::Xmm9 => 1,
+            X86Reg::Xmm10 => 2,
+            X86Reg::Xmm11 => 3,
+            X86Reg::Xmm12 => 4,
+            X86Reg::Xmm13 => 5,
+            X86Reg::Xmm14 => 6,
+            X86Reg::Xmm15 => 7,
         }
     }
 
-    /// Apakah register perlu REX prefix (R8-R15).
+    /// Apakah register membutuhkan REX prefix.
+    ///
+    /// Register R8-R15 dan XMM8-XMM15 membutuhkan REX.R atau REX.B.
     fn needs_rex(self) -> bool {
         matches!(
             self,
@@ -68,11 +109,43 @@ impl X86Reg {
                 | X86Reg::R13
                 | X86Reg::R14
                 | X86Reg::R15
+                | X86Reg::Xmm8
+                | X86Reg::Xmm9
+                | X86Reg::Xmm10
+                | X86Reg::Xmm11
+                | X86Reg::Xmm12
+                | X86Reg::Xmm13
+                | X86Reg::Xmm14
+                | X86Reg::Xmm15
         )
     }
 
-    /// Semua register yang dapat dialokasikan.
-    fn all() -> &'static [X86Reg] {
+    /// Apakah register adalah register floating point (XMM).
+    #[allow(dead_code)]
+    fn is_xmm(self) -> bool {
+        matches!(
+            self,
+            X86Reg::Xmm0
+                | X86Reg::Xmm1
+                | X86Reg::Xmm2
+                | X86Reg::Xmm3
+                | X86Reg::Xmm4
+                | X86Reg::Xmm5
+                | X86Reg::Xmm6
+                | X86Reg::Xmm7
+                | X86Reg::Xmm8
+                | X86Reg::Xmm9
+                | X86Reg::Xmm10
+                | X86Reg::Xmm11
+                | X86Reg::Xmm12
+                | X86Reg::Xmm13
+                | X86Reg::Xmm14
+                | X86Reg::Xmm15
+        )
+    }
+
+    /// Semua register integer yang dapat dialokasikan.
+    fn all_int() -> &'static [X86Reg] {
         &[
             X86Reg::Rax,
             X86Reg::Rcx,
@@ -88,6 +161,28 @@ impl X86Reg {
             X86Reg::R13,
             X86Reg::R14,
             X86Reg::R15,
+        ]
+    }
+
+    /// Semua register floating point yang dapat dialokasikan.
+    fn all_xmm() -> &'static [X86Reg] {
+        &[
+            X86Reg::Xmm0,
+            X86Reg::Xmm1,
+            X86Reg::Xmm2,
+            X86Reg::Xmm3,
+            X86Reg::Xmm4,
+            X86Reg::Xmm5,
+            X86Reg::Xmm6,
+            X86Reg::Xmm7,
+            X86Reg::Xmm8,
+            X86Reg::Xmm9,
+            X86Reg::Xmm10,
+            X86Reg::Xmm11,
+            X86Reg::Xmm12,
+            X86Reg::Xmm13,
+            X86Reg::Xmm14,
+            X86Reg::Xmm15,
         ]
     }
 }
@@ -115,14 +210,20 @@ pub struct X86_64Codegen {
     code: Vec<u8>,
     /// Offset stack berikutnya (dalam byte, negatif relatif terhadap RBP).
     next_stack_offset: i32,
-    /// virt -> phys (register yang saat ini menampung virtual register).
+    /// virt -> phys (register integer yang saat ini menampung virtual register).
     reg_map: std::collections::HashMap<IrReg, X86Reg>,
-    /// phys -> virt (virtual register yang saat ini ada di register fisik).
+    /// phys -> virt (virtual register yang saat ini ada di register integer fisik).
     reg_rev: std::collections::HashMap<X86Reg, IrReg>,
-    /// Register fisik yang nilainya berbeda dari salinan di stack.
+    /// Register integer fisik yang nilainya berbeda dari salinan di stack.
     reg_dirty: std::collections::HashSet<X86Reg>,
     /// virt -> offset stack (bila sudah di-spill).
     reg_stack: std::collections::HashMap<IrReg, i32>,
+    /// virt -> phys (register XMM yang saat ini menampung virtual register FP).
+    xmm_reg_map: std::collections::HashMap<IrReg, X86Reg>,
+    /// phys -> virt (virtual register yang saat ini ada di register XMM fisik).
+    xmm_reg_rev: std::collections::HashMap<X86Reg, IrReg>,
+    /// Register XMM fisik yang nilainya berbeda dari salinan di stack.
+    xmm_reg_dirty: std::collections::HashSet<X86Reg>,
     labels: std::collections::HashMap<String, usize>,
     /// Pendaftaran lompat yang belum terselesaikan: (offset_rel32, nama_label).
     /// offset_rel32 adalah posisi byte pertama dari field rel32 (4 byte).
@@ -139,47 +240,74 @@ impl X86_64Codegen {
             reg_rev: std::collections::HashMap::new(),
             reg_dirty: std::collections::HashSet::new(),
             reg_stack: std::collections::HashMap::new(),
+            xmm_reg_map: std::collections::HashMap::new(),
+            xmm_reg_rev: std::collections::HashMap::new(),
+            xmm_reg_dirty: std::collections::HashSet::new(),
             labels: std::collections::HashMap::new(),
             pending_jumps: Vec::new(),
         }
     }
 
-    /// Pastikan virtual register `virt` berada di register fisik.
+    /// Pastikan virtual register `virt` berada di register fisik integer.
     /// Jika sudah ada, kembalikan register fisiknya. Jika di-spill,
     /// muat kembali dari stack. Jika belum pernah dialokasi, berikan
     /// register fisik baru (dengan spilling bila semua register penuh).
     fn alloc(&mut self, virt: IrReg) -> JniResult<X86Reg> {
-        // Sudah ada di register fisik.
+        // Sudah ada di register fisik integer.
         if let Some(&phys) = self.reg_map.get(&virt) {
             return Ok(phys);
         }
         // Sudah ada di stack: muat dari stack ke register fisik.
         if let Some(&offset) = self.reg_stack.get(&virt) {
-            let phys = self.pick_victim()?;
+            let phys = self.pick_victim_int()?;
             self.emit_load_reg_offset(phys, X86Reg::Rbp, offset as i64)?;
             self.reg_map.insert(virt, phys);
             self.reg_rev.insert(phys, virt);
             self.reg_dirty.remove(&phys);
             return Ok(phys);
         }
-        // Alokasikan register fisik baru (dengan spilling bila semua penuh).
-        let phys = self.pick_victim()?;
+        // Alokasikan register fisik integer baru (dengan spilling bila semua penuh).
+        let phys = self.pick_victim_int()?;
         self.reg_map.insert(virt, phys);
         self.reg_rev.insert(phys, virt);
         self.reg_dirty.insert(phys);
         Ok(phys)
     }
 
-    /// Pilih register fisik untuk digunakan. Jika semua penuh, spill satu
+    /// Pastikan virtual register `virt` berada di register XMM.
+    /// Mirip dengan `alloc` tetapi untuk register floating point.
+    fn alloc_xmm(&mut self, virt: IrReg) -> JniResult<X86Reg> {
+        // Sudah ada di register XMM.
+        if let Some(&phys) = self.xmm_reg_map.get(&virt) {
+            return Ok(phys);
+        }
+        // Sudah ada di stack: muat dari stack ke register XMM.
+        if let Some(&offset) = self.reg_stack.get(&virt) {
+            let phys = self.pick_victim_xmm()?;
+            self.emit_load_reg_offset(phys, X86Reg::Rbp, offset as i64)?;
+            self.xmm_reg_map.insert(virt, phys);
+            self.xmm_reg_rev.insert(phys, virt);
+            self.xmm_reg_dirty.remove(&phys);
+            return Ok(phys);
+        }
+        // Alokasikan register XMM baru (dengan spilling bila semua penuh).
+        let phys = self.pick_victim_xmm()?;
+        self.xmm_reg_map.insert(virt, phys);
+        self.xmm_reg_rev.insert(phys, virt);
+        self.xmm_reg_dirty.insert(phys);
+        Ok(phys)
+    }
+
+    /// Pilih register fisik integer untuk digunakan. Jika semua penuh, spill satu
     /// register ke stack terlebih dahulu.
-    fn pick_victim(&mut self) -> JniResult<X86Reg> {
-        // Cari register fisik yang belum digunakan.
-        for &phys in X86Reg::all() {
-            if !self.reg_rev.contains_key(&phys) {
+    fn pick_victim_int(&mut self) -> JniResult<X86Reg> {
+        // Cari register integer yang belum digunakan.
+        for &phys in X86Reg::all_int() {
+            if !self.reg_rev.contains_key(&phys) && !self.xmm_reg_rev.contains_key(&phys) {
                 return Ok(phys);
             }
         }
-        // Semua penuh: spill register pertama (sederhana: tidak ada LRU).
+        // Semua penuh: spill register integer pertama.
         let victim = *self.reg_rev.keys().next().unwrap();
         let victim_virt = self.reg_rev[&victim];
 
@@ -191,7 +319,6 @@ impl X86_64Codegen {
             self.reg_stack.insert(victim_virt, offset);
             self.reg_dirty.remove(&victim);
         } else {
-            // Tidak kotor: cukup tulis ke stack agar dapat dimuat kembali nanti.
             let offset = self.next_stack_offset;
             self.next_stack_offset -= 8;
             self.reg_stack.insert(victim_virt, offset);
@@ -199,6 +326,37 @@ impl X86_64Codegen {
 
         self.reg_rev.remove(&victim);
         self.reg_map.remove(&victim_virt);
+        Ok(victim)
+    }
+
+    /// Pilih register XMM untuk digunakan. Jika semua penuh, spill satu
+    /// register XMM ke stack terlebih dahulu.
+    fn pick_victim_xmm(&mut self) -> JniResult<X86Reg> {
+        // Cari register XMM yang belum digunakan.
+        for &phys in X86Reg::all_xmm() {
+            if !self.reg_rev.contains_key(&phys) && !self.xmm_reg_rev.contains_key(&phys) {
+                return Ok(phys);
+            }
+        }
+        // Semua penuh: spill register XMM pertama.
+        let victim = *self.xmm_reg_rev.keys().next().unwrap();
+        let victim_virt = self.xmm_reg_rev[&victim];
+
+        // Simpan ke stack bila kotor.
+        if self.xmm_reg_dirty.contains(&victim) {
+            let offset = self.next_stack_offset;
+            self.next_stack_offset -= 8;
+            self.emit_store_reg_offset(victim, X86Reg::Rbp, offset as i64)?;
+            self.reg_stack.insert(victim_virt, offset);
+            self.xmm_reg_dirty.remove(&victim);
+        } else {
+            let offset = self.next_stack_offset;
+            self.next_stack_offset -= 8;
+            self.reg_stack.insert(victim_virt, offset);
+        }
+
+        self.xmm_reg_rev.remove(&victim);
+        self.xmm_reg_map.remove(&victim_virt);
         Ok(victim)
     }
 
@@ -301,6 +459,71 @@ impl X86_64Codegen {
                 self.emit_mov_reg_to_reg(dst, kiri_reg)?;
                 self.sub_reg_operand(dst, kanan.clone())?;
             }
+            IrOp::FMov { tujuan, sumber } => match sumber {
+                IrOperand::Reg(src) => {
+                    let dst = self.alloc_xmm(*tujuan)?;
+                    let src = self.alloc_xmm(*src)?;
+                    self.emit_movsd_reg_to_reg(dst, src)?;
+                }
+                IrOperand::Imm(_) => {
+                    // FMov dari immediate: tidak dikenal dalam kode ARM64 asli
+                    // (FMOV imm biasanya melalui MOVZ integer). Lewati.
+                }
+            },
+            IrOp::FAdd {
+                tujuan,
+                kiri,
+                kanan,
+            } => {
+                // dst = kiri + kanan (double): MOVSD dst, kiri; ADDSD dst, kanan
+                let kiri_reg = self.load_operand_xmm(kiri.clone())?;
+                let dst = self.alloc_xmm(*tujuan)?;
+                self.emit_movsd_reg_to_reg(dst, kiri_reg)?;
+                self.addsd_reg_operand(dst, kanan.clone())?;
+            }
+            IrOp::FSub {
+                tujuan,
+                kiri,
+                kanan,
+            } => {
+                // dst = kiri - kanan (double): MOVSD dst, kiri; SUBSD dst, kanan
+                let kiri_reg = self.load_operand_xmm(kiri.clone())?;
+                let dst = self.alloc_xmm(*tujuan)?;
+                self.emit_movsd_reg_to_reg(dst, kiri_reg)?;
+                self.subsd_reg_operand(dst, kanan.clone())?;
+            }
+            IrOp::FMul {
+                tujuan,
+                kiri,
+                kanan,
+            } => {
+                // dst = kiri * kanan (double): MOVSD dst, kiri; MULSD dst, kanan
+                let kiri_reg = self.load_operand_xmm(kiri.clone())?;
+                let dst = self.alloc_xmm(*tujuan)?;
+                self.emit_movsd_reg_to_reg(dst, kiri_reg)?;
+                self.mulsd_reg_operand(dst, kanan.clone())?;
+            }
+            IrOp::FDiv {
+                tujuan,
+                kiri,
+                kanan,
+            } => {
+                // dst = kiri / kanan (double): MOVSD dst, kiri; DIVSD dst, kanan
+                let kiri_reg = self.load_operand_xmm(kiri.clone())?;
+                let dst = self.alloc_xmm(*tujuan)?;
+                self.emit_movsd_reg_to_reg(dst, kiri_reg)?;
+                self.divsd_reg_operand(dst, kanan.clone())?;
+            }
+            IrOp::FCmp { kiri, kanan } => match kanan {
+                IrOperand::Reg(r) => {
+                    let kiri_reg = self.load_operand_xmm(kiri.clone())?;
+                    let kanan_reg = self.alloc_xmm(*r)?;
+                    self.emit_ucomisd(kiri_reg, kanan_reg)?;
+                }
+                IrOperand::Imm(_) => {
+                    // FCmp dengan immediate: tidak umum, lewati.
+                }
+            },
             IrOp::Jmp { label } => {
                 let pos = self.code.len();
                 self.emit_bytes(&[JMP_REL32, 0, 0, 0, 0]); // placeholder 5 bytes
@@ -363,6 +586,18 @@ impl X86_64Codegen {
                 let reg = self.alloc(IrReg(u32::MAX))?; // register sementara
                 self.emit_mov_reg_imm(reg, imm)?;
                 Ok(reg)
+            }
+        }
+    }
+
+    /// Muat operand ke register XMM (jika Imm, load ke integer register dulu
+    /// lalu pindahkan ke XMM dengan MOVQ).
+    fn load_operand_xmm(&mut self, operand: IrOperand) -> JniResult<X86Reg> {
+        match operand {
+            IrOperand::Reg(virt) => Ok(self.alloc_xmm(virt)?),
+            IrOperand::Imm(_) => {
+                // FP immediate tidak didukung langsung; gunakan XMM0 sebagai placeholder.
+                Ok(X86Reg::Xmm0)
             }
         }
     }
@@ -443,6 +678,128 @@ impl X86_64Codegen {
             }
             IrOperand::Imm(imm) => self.sub_reg_imm(dst, imm),
         }
+    }
+
+    /// Emit MOVSD xmm_dst, xmm_src: F2 0F 10 /r (mod=11, reg=src, r/m=dst).
+    fn emit_movsd_reg_to_reg(&mut self, dst: X86Reg, src: X86Reg) -> JniResult<()> {
+        let rex_r = if src.needs_rex() { 1 } else { 0 };
+        let rex_b = if dst.needs_rex() { 1 } else { 0 };
+        if rex_r == 1 || rex_b == 1 {
+            let rex: u8 = 0x40 | (rex_r << 2) | rex_b;
+            self.emit_byte(rex);
+        }
+        self.emit_bytes(&[0xF2, 0x0F, 0x10]);
+        self.emit_modrm(3, src.code(), dst.code());
+        Ok(())
+    }
+
+    /// Emit ADDSD xmm_dst, xmm_src: F2 0F 58 /r.
+    fn addsd_reg_reg(&mut self, dst: X86Reg, src: X86Reg) -> JniResult<()> {
+        let rex_r = if src.needs_rex() { 1 } else { 0 };
+        let rex_b = if dst.needs_rex() { 1 } else { 0 };
+        if rex_r == 1 || rex_b == 1 {
+            let rex: u8 = 0x40 | (rex_r << 2) | rex_b;
+            self.emit_byte(rex);
+        }
+        self.emit_bytes(&[0xF2, 0x0F, 0x58]);
+        self.emit_modrm(3, src.code(), dst.code());
+        Ok(())
+    }
+
+    /// Emit ADDSD xmm_dst, operand (reg atau imm).
+    fn addsd_reg_operand(&mut self, dst: X86Reg, operand: IrOperand) -> JniResult<()> {
+        match operand {
+            IrOperand::Reg(src) => {
+                let src_reg = self.alloc_xmm(src)?;
+                self.addsd_reg_reg(dst, src_reg)
+            }
+            IrOperand::Imm(_) => Ok(()),
+        }
+    }
+
+    /// Emit SUBSD xmm_dst, xmm_src: F2 0F 5C /r.
+    fn subsd_reg_reg(&mut self, dst: X86Reg, src: X86Reg) -> JniResult<()> {
+        let rex_r = if src.needs_rex() { 1 } else { 0 };
+        let rex_b = if dst.needs_rex() { 1 } else { 0 };
+        if rex_r == 1 || rex_b == 1 {
+            let rex: u8 = 0x40 | (rex_r << 2) | rex_b;
+            self.emit_byte(rex);
+        }
+        self.emit_bytes(&[0xF2, 0x0F, 0x5C]);
+        self.emit_modrm(3, src.code(), dst.code());
+        Ok(())
+    }
+
+    /// Emit SUBSD xmm_dst, operand.
+    fn subsd_reg_operand(&mut self, dst: X86Reg, operand: IrOperand) -> JniResult<()> {
+        match operand {
+            IrOperand::Reg(src) => {
+                let src_reg = self.alloc_xmm(src)?;
+                self.subsd_reg_reg(dst, src_reg)
+            }
+            IrOperand::Imm(_) => Ok(()),
+        }
+    }
+
+    /// Emit MULSD xmm_dst, xmm_src: F2 0F 59 /r.
+    fn mulsd_reg_reg(&mut self, dst: X86Reg, src: X86Reg) -> JniResult<()> {
+        let rex_r = if src.needs_rex() { 1 } else { 0 };
+        let rex_b = if dst.needs_rex() { 1 } else { 0 };
+        if rex_r == 1 || rex_b == 1 {
+            let rex: u8 = 0x40 | (rex_r << 2) | rex_b;
+            self.emit_byte(rex);
+        }
+        self.emit_bytes(&[0xF2, 0x0F, 0x59]);
+        self.emit_modrm(3, src.code(), dst.code());
+        Ok(())
+    }
+
+    /// Emit MULSD xmm_dst, operand.
+    fn mulsd_reg_operand(&mut self, dst: X86Reg, operand: IrOperand) -> JniResult<()> {
+        match operand {
+            IrOperand::Reg(src) => {
+                let src_reg = self.alloc_xmm(src)?;
+                self.mulsd_reg_reg(dst, src_reg)
+            }
+            IrOperand::Imm(_) => Ok(()),
+        }
+    }
+
+    /// Emit DIVSD xmm_dst, xmm_src: F2 0F 5E /r.
+    fn divsd_reg_reg(&mut self, dst: X86Reg, src: X86Reg) -> JniResult<()> {
+        let rex_r = if src.needs_rex() { 1 } else { 0 };
+        let rex_b = if dst.needs_rex() { 1 } else { 0 };
+        if rex_r == 1 || rex_b == 1 {
+            let rex: u8 = 0x40 | (rex_r << 2) | rex_b;
+            self.emit_byte(rex);
+        }
+        self.emit_bytes(&[0xF2, 0x0F, 0x5E]);
+        self.emit_modrm(3, src.code(), dst.code());
+        Ok(())
+    }
+
+    /// Emit DIVSD xmm_dst, operand.
+    fn divsd_reg_operand(&mut self, dst: X86Reg, operand: IrOperand) -> JniResult<()> {
+        match operand {
+            IrOperand::Reg(src) => {
+                let src_reg = self.alloc_xmm(src)?;
+                self.divsd_reg_reg(dst, src_reg)
+            }
+            IrOperand::Imm(_) => Ok(()),
+        }
+    }
+
+    /// Emit UCOMISD xmm1, xmm2: 66 0F 2E /r.
+    fn emit_ucomisd(&mut self, xmm1: X86Reg, xmm2: X86Reg) -> JniResult<()> {
+        let rex_r = if xmm2.needs_rex() { 1 } else { 0 };
+        let rex_b = if xmm1.needs_rex() { 1 } else { 0 };
+        if rex_r == 1 || rex_b == 1 {
+            let rex: u8 = 0x40 | (rex_r << 2) | rex_b;
+            self.emit_byte(rex);
+        }
+        self.emit_bytes(&[0x66, 0x0F, 0x2E]);
+        self.emit_modrm(3, xmm2.code(), xmm1.code());
+        Ok(())
     }
 
     /// Emit `MOV [base + offset], src_reg` (store register ke memori).
@@ -541,6 +898,12 @@ impl X86_64Codegen {
                     7 // REX + opcode + modrm + disp32
                 }
             }
+            IrOp::FMov { .. } => 4, // REX + F2 0F 10 + modrm
+            IrOp::FAdd { .. } => 4, // REX + F2 0F 58 + modrm
+            IrOp::FSub { .. } => 4, // REX + F2 0F 5C + modrm
+            IrOp::FMul { .. } => 4, // REX + F2 0F 59 + modrm
+            IrOp::FDiv { .. } => 4, // REX + F2 0F 5E + modrm
+            IrOp::FCmp { .. } => 4, // REX + 66 0F 2E + modrm
         }
     }
 

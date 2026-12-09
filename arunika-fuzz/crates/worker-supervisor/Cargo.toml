@@ -1,0 +1,13 @@
+[package]
+name = "arunika-fuzz-worker-supervisor"
+version = "1.0.0"
+edition = "2024"
+
+[dependencies]
+thiserror = "1"
+serde = { version = "1", features = ["derive"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+arunika-fuzz-corpus-store = { path = "../corpus-store" }
+
+[dev-dependencies]
+tempfile = "3"

@@ -408,6 +408,18 @@ impl GraphicsEngine {
             bitmap.piksel[i_right + 2] = warna.b;
             bitmap.piksel[i_right + 3] = warna.a;
         }
+        for y in atas..bawah {
+            let i_left = (y as usize * lebar as usize + kiri as usize) * 4;
+            bitmap.piksel[i_left] = warna.r;
+            bitmap.piksel[i_left + 1] = warna.g;
+            bitmap.piksel[i_left + 2] = warna.b;
+            bitmap.piksel[i_left + 3] = warna.a;
+            let i_right = (y as usize * lebar as usize + (kanan - 1) as usize) * 4;
+            bitmap.piksel[i_right] = warna.r;
+            bitmap.piksel[i_right + 1] = warna.g;
+            bitmap.piksel[i_right + 2] = warna.b;
+            bitmap.piksel[i_right + 3] = warna.a;
+        }
         Ok(())
     }
 
@@ -496,8 +508,14 @@ impl GraphicsEngine {
     }
 
     /// Gambar segitiga terisi (scanline) pada bitmap.
+    ///
+    /// Menggunakan algoritma scanline: urutkan titik kunci menurut Y,
+    /// lalu untuk setiap baris scanline hitung potongan kiri-kanan dan
+    /// isi piksel di antaranya. Ini adalah fondasi rendering grafis asli
+    /// (Unity dan sejenisnya menggunakan segitiga untuk semua rendering
+    /// 2D/3D).
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_triangle(
+    pub fn draw_triangle_filled(
         &mut self,
         bitmap_id: u64,
         x0: i32,
@@ -508,10 +526,76 @@ impl GraphicsEngine {
         y2: i32,
         warna: Color,
     ) -> Result<(), GraphicsError> {
-        // Gambar tiga sisi sebagai garis, lalu isi tidak dilakukan (outline).
-        self.draw_line(bitmap_id, x0, y0, x1, y1, warna)?;
-        self.draw_line(bitmap_id, x1, y1, x2, y2, warna)?;
-        self.draw_line(bitmap_id, x2, y2, x0, y0, warna)?;
+        let bitmap = self
+            .bitmap_mut(bitmap_id)
+            .ok_or(GraphicsError::BitmapNotFound(bitmap_id))?;
+        let lebar = bitmap.lebar as i32;
+        let tinggi = bitmap.tinggi as i32;
+
+        // Urutkan titik kunci menurut Y (ascending).
+        let mut pts = [(x0, y0), (x1, y1), (x2, y2)];
+        pts.sort_by_key(|&(_, y)| y);
+        let (x0, y0) = pts[0];
+        let (x1, y1) = pts[1];
+        let (x2, y2) = pts[2];
+
+        if y0 == y2 {
+            // Segitiga tunggal titik (degenerasi), tidak ada area.
+            return Ok(());
+        }
+
+        // Fungsi bantu: hitung nilai X pada garis dari (x_a, y_a) ke (x_b, y_b)
+        // pada baris y tertentu.
+        let interp = |xa: i32, ya: i32, xb: i32, yb: i32, y: i32| -> i32 {
+            if ya == yb {
+                xa
+            } else {
+                xa + ((xb - xa) * (y - ya) / (yb - ya))
+            }
+        };
+
+        // Bagian atas: dari titik paling atas (y0) ke titik tengah (y1).
+        for y in y0..=y1 {
+            if y >= 0 && y < tinggi {
+                let xa = interp(x0, y0, x2, y2, y);
+                let xb = interp(x0, y0, x1, y1, y);
+                let x_start = xa.min(xb).max(0);
+                let x_end = xb.max(xa).min(lebar - 1);
+                if x_start <= x_end {
+                    for x in x_start..=x_end {
+                        let i = (y as usize * lebar as usize + x as usize) * 4;
+                        if i + 3 < bitmap.piksel.len() {
+                            bitmap.piksel[i] = warna.r;
+                            bitmap.piksel[i + 1] = warna.g;
+                            bitmap.piksel[i + 2] = warna.b;
+                            bitmap.piksel[i + 3] = warna.a;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bagian bawah: dari titik tengah (y1) ke titik paling bawah (y2).
+        for y in y1..=y2 {
+            if y >= 0 && y < tinggi {
+                let xa = interp(x0, y0, x2, y2, y);
+                let xb = interp(x1, y1, x2, y2, y);
+                let x_start = xa.min(xb).max(0);
+                let x_end = xb.max(xa).min(lebar - 1);
+                if x_start <= x_end {
+                    for x in x_start..=x_end {
+                        let i = (y as usize * lebar as usize + x as usize) * 4;
+                        if i + 3 < bitmap.piksel.len() {
+                            bitmap.piksel[i] = warna.r;
+                            bitmap.piksel[i + 1] = warna.g;
+                            bitmap.piksel[i + 2] = warna.b;
+                            bitmap.piksel[i + 3] = warna.a;
+                        }
+                    }
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -592,8 +676,193 @@ impl GraphicsEngine {
         self.bitmaps.values().cloned().collect()
     }
 
+    /// Semua bitmap yang dikelola, dengan akses mutable untuk pelaporan.
+    pub fn bitmaps_mut(&mut self) -> std::collections::hash_map::ValuesMut<'_, u64, Bitmap> {
+        self.bitmaps.values_mut()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.bitmaps.is_empty()
+    }
+}
+
+/// Software renderer yang menggambar primitif grafis (segitiga terisi, garis,
+/// titik) langsung ke Bitmap menggunakan algoritma scanline.
+///
+/// Ini adalah implementasi domain yang tidak bergantung pada host platform —
+/// operasi gambar dilakukan langsung pada piksel Bitmap di memori. Cocok
+/// digunakan sebagai renderer grafis untuk aplikasi yang menggunakan OpenGL ES
+/// (seperti game Unity) ketika GPU tidak tersedia atau sebagai implementasi
+/// lengkap untuk rendering perangkat lunak.
+#[derive(Debug, Clone)]
+pub struct SoftwareRenderer {
+    /// Warna cat saat ini (RGBA) yang akan digunakan untuk operasi gambar.
+    current_color: Color,
+    /// Viewport saat ini (x, y, lebar, tinggi) untuk klipping.
+    viewport: (i32, i32, i32, i32),
+}
+
+impl SoftwareRenderer {
+    /// Buat software renderer baru dengan warna hitam dan viewport (0, 0, 0, 0).
+    pub fn baru() -> Self {
+        Self {
+            current_color: Color::BLACK,
+            viewport: (0, 0, 0, 0),
+        }
+    }
+
+    /// Set warna cat saat ini.
+    pub fn set_color(&mut self, color: Color) {
+        self.current_color = color;
+    }
+
+    /// Set viewport (x, y, lebar, tinggi) untuk klipping.
+    pub fn set_viewport(&mut self, x: i32, y: i32, width: i32, height: i32) {
+        self.viewport = (x, y, width, height);
+    }
+
+    /// Gambar persegi panjang terisi ke bitmap.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_rect(&mut self, bitmap: &mut Bitmap, left: i32, top: i32, right: i32, bottom: i32) {
+        let l = left.max(0).min(bitmap.lebar as i32);
+        let t = top.max(0).min(bitmap.tinggi as i32);
+        let r = right.max(0).min(bitmap.lebar as i32);
+        let b = bottom.max(0).min(bitmap.tinggi as i32);
+        if l >= r || t >= b {
+            return;
+        }
+        for y in t..b {
+            for x in l..r {
+                let i = ((y as usize) * bitmap.lebar as usize + x as usize) * 4;
+                if i + 3 < bitmap.piksel.len() {
+                    bitmap.piksel[i] = self.current_color.r;
+                    bitmap.piksel[i + 1] = self.current_color.g;
+                    bitmap.piksel[i + 2] = self.current_color.b;
+                    bitmap.piksel[i + 3] = self.current_color.a;
+                }
+            }
+        }
+    }
+
+    /// Gambar segitiga terisi menggunakan algoritma scanline.
+    ///
+    /// Urutkan 3 titik berdasarkan Y, bagi menjadi 2 bagian di titik tengah Y,
+    /// lalu untuk setiap baris scanline hitung titik potong kiri-kanan dan
+    /// isi piksel di antaranya. Ini adalah dasar rendering grafis 3D (seperti
+    /// yang digunakan oleh game Unity melalui OpenGL ES).
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_triangle(
+        &mut self,
+        bitmap: &mut Bitmap,
+        x0: i32,
+        y0: i32,
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+    ) {
+        // Urutkan titik berdasarkan Y
+        let mut pts = [(x0, y0), (x1, y1), (x2, y2)];
+        pts.sort_by_key(|&(_, y)| y);
+        let (x0, y0) = pts[0];
+        let (x1, y1) = pts[1];
+        let (x2, y2) = pts[2];
+
+        if y0 == y2 {
+            return; // Segitiga degenerate (tidak ada area)
+        }
+
+        let clip_left = 0;
+        let clip_top = 0;
+        let clip_right = bitmap.lebar as i32;
+        let clip_bottom = bitmap.tinggi as i32;
+
+        // Fungsi bantu: interpolasi X pada garis dari (xa, ya) ke (xb, yb)
+        // pada baris y tertentu.
+        let interp_x = |xa: i32, ya: i32, xb: i32, yb: i32, y: i32| -> i32 {
+            if ya == yb {
+                xa
+            } else {
+                xa + ((xb - xa) * (y - ya) / (yb - ya))
+            }
+        };
+
+        // Bagian atas: dari y0 ke y1
+        for y in y0..=y1 {
+            if y < clip_top || y >= clip_bottom {
+                continue;
+            }
+            let xa = interp_x(x0, y0, x2, y2, y);
+            let xb = interp_x(x0, y0, x1, y1, y);
+            let x_start = xa.min(xb).max(clip_left);
+            let x_end = xb.max(xa).min(clip_right - 1);
+            if x_start <= x_end {
+                for x in x_start..=x_end {
+                    let i = ((y as usize) * bitmap.lebar as usize + x as usize) * 4;
+                    if i + 3 < bitmap.piksel.len() {
+                        bitmap.piksel[i] = self.current_color.r;
+                        bitmap.piksel[i + 1] = self.current_color.g;
+                        bitmap.piksel[i + 2] = self.current_color.b;
+                        bitmap.piksel[i + 3] = self.current_color.a;
+                    }
+                }
+            }
+        }
+
+        // Bagian bawah: dari y1 ke y2
+        for y in y1..=y2 {
+            if y < clip_top || y >= clip_bottom {
+                continue;
+            }
+            let xa = interp_x(x0, y0, x2, y2, y);
+            let xb = interp_x(x1, y1, x2, y2, y);
+            let x_start = xa.min(xb).max(clip_left);
+            let x_end = xb.max(xa).min(clip_right - 1);
+            if x_start <= x_end {
+                for x in x_start..=x_end {
+                    let i = ((y as usize) * bitmap.lebar as usize + x as usize) * 4;
+                    if i + 3 < bitmap.piksel.len() {
+                        bitmap.piksel[i] = self.current_color.r;
+                        bitmap.piksel[i + 1] = self.current_color.g;
+                        bitmap.piksel[i + 2] = self.current_color.b;
+                        bitmap.piksel[i + 3] = self.current_color.a;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Gambar garis menggunakan algoritma Bresenham.
+    pub fn draw_line(&mut self, bitmap: &mut Bitmap, mut x0: i32, mut y0: i32, x1: i32, y1: i32) {
+        let dx = (x1 - x0).abs();
+        let dy = (y1 - y0).abs();
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut err = dx - dy;
+
+        loop {
+            if x0 >= 0 && x0 < bitmap.lebar as i32 && y0 >= 0 && y0 < bitmap.tinggi as i32 {
+                let i = ((y0 as usize) * bitmap.lebar as usize + x0 as usize) * 4;
+                if i + 3 < bitmap.piksel.len() {
+                    bitmap.piksel[i] = self.current_color.r;
+                    bitmap.piksel[i + 1] = self.current_color.g;
+                    bitmap.piksel[i + 2] = self.current_color.b;
+                    bitmap.piksel[i + 3] = self.current_color.a;
+                }
+            }
+            if x0 == x1 && y0 == y1 {
+                break;
+            }
+            let e2 = 2 * err;
+            if e2 > -dy {
+                err -= dy;
+                x0 += sx;
+            }
+            if e2 < dx {
+                err += dx;
+                y0 += sy;
+            }
+        }
     }
 }
 
@@ -801,14 +1070,16 @@ mod tests {
     }
 
     #[test]
-    fn draw_triangle_menggambar_sisi() {
+    fn draw_triangle_filled_mengisi_segitiga() {
         let mut g = GraphicsEngine::baru();
         let id = g.buat_bitmap(6, 6).unwrap();
         g.draw_color(id, Color::WHITE).unwrap();
-        g.draw_triangle(id, 1, 1, 4, 1, 2, 4, Color::BLUE).unwrap();
+        g.draw_triangle_filled(id, 1, 1, 4, 1, 2, 4, Color::BLUE)
+            .unwrap();
         let b = g.bitmap(id).unwrap();
         assert_eq!(b.baca_piksel(1, 1), Some(Color::BLUE));
         assert_eq!(b.baca_piksel(4, 1), Some(Color::BLUE));
+        assert_eq!(b.baca_piksel(2, 4), Some(Color::BLUE));
     }
 
     #[test]
@@ -839,5 +1110,40 @@ mod tests {
         let b = g.bitmap(id).unwrap();
         assert_eq!(b.baca_piksel(1, 1), Some(Color::RED));
         assert_eq!(b.baca_piksel(2, 2), Some(Color::WHITE));
+    }
+
+    #[test]
+    fn draw_triangle_filled_scanline() {
+        let mut g = GraphicsEngine::baru();
+        let id = g.buat_bitmap(7, 7).unwrap();
+        g.draw_color(id, Color::WHITE).unwrap();
+        // Segitiga dengan titik (1,1), (5,1), (3,5)
+        g.draw_triangle_filled(id, 1, 1, 5, 1, 3, 5, Color::BLUE)
+            .unwrap();
+        let b = g.bitmap(id).unwrap();
+        // Titik di dalam segitiga harus biru.
+        assert_eq!(b.baca_piksel(1, 1), Some(Color::BLUE));
+        assert_eq!(b.baca_piksel(5, 1), Some(Color::BLUE));
+        assert_eq!(b.baca_piksel(3, 5), Some(Color::BLUE));
+    }
+
+    #[test]
+    fn draw_triangle_filled_berbeda_ukuran() {
+        let mut g = GraphicsEngine::baru();
+        let id = g.buat_bitmap(6, 6).unwrap();
+        g.draw_color(id, Color::WHITE).unwrap();
+        // Segitiga dengan titik (1,5), (5,1), (4,4) - segitiga di pojok kanan-bawah
+        g.draw_triangle_filled(id, 1, 5, 5, 1, 4, 4, Color::GREEN)
+            .unwrap();
+        let b = g.bitmap(id).unwrap();
+        // Titik di dalam segitiga harus hijau.
+        assert_eq!(b.baca_piksel(4, 4), Some(Color::GREEN));
+        assert_eq!(b.baca_piksel(3, 3), Some(Color::GREEN));
+        assert_eq!(b.baca_piksel(4, 3), Some(Color::GREEN));
+        assert_eq!(b.baca_piksel(3, 4), Some(Color::GREEN));
+        // Di luar segitiga harus putih.
+        assert_eq!(b.baca_piksel(0, 0), Some(Color::WHITE));
+        assert_eq!(b.baca_piksel(5, 5), Some(Color::WHITE));
+        assert_eq!(b.baca_piksel(0, 5), Some(Color::WHITE));
     }
 }
