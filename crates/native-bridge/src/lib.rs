@@ -170,6 +170,78 @@ pub enum JniValue {
     Object(u64),
 }
 
+/// Status CPU ARM64 (AArch64) untuk eksekusi kode native yang diterjemahkan.
+///
+/// Menyimpan register general purpose X0-X30, program counter (PC), dan
+/// stack pointer (SP). Memori dialokasikan sebagai vektor byte yang dapat
+/// diakses melalui instruksi load/store yang diterjemahkan.
+///
+/// Saat dieksekusi melalui `NativeCode::execute`, nilai X0-X5 di-pass ke
+/// register x86_64 RDI-R9 (System V AMD64 ABI), dan nilai kembali dibaca
+/// dari x86_64 RAX ke X0.
+#[derive(Debug, Clone)]
+pub struct Arm64Cpu {
+    /// Register general purpose X0-X30.
+    pub x: [u64; 31],
+    /// Program counter.
+    pub pc: u64,
+    /// Stack pointer (biasanya X31).
+    pub sp: u64,
+    /// Memori data untuk instruksi load/store.
+    pub mem: Vec<u8>,
+}
+
+impl Arm64Cpu {
+    /// Buat CPU baru dengan memori berukuran `mem_size` byte.
+    pub fn baru(mem_size: usize) -> Self {
+        Self {
+            x: [0; 31],
+            pc: 0,
+            sp: mem_size as u64,
+            mem: vec![0; mem_size],
+        }
+    }
+
+    /// Ambil nilai register Xn (X0-X30).
+    pub fn baca_x(&self, n: u32) -> u64 {
+        self.x[n as usize]
+    }
+
+    /// Tulis nilai ke register Xn (X0-X30).
+    pub fn tulis_x(&mut self, n: u32, nilai: u64) {
+        self.x[n as usize] = nilai;
+    }
+
+    /// Muat 8 byte dari memori pada alamat `addr` (little-endian).
+    pub fn muat_u64(&self, addr: u64) -> Option<u64> {
+        let idx = addr as usize;
+        if idx + 8 > self.mem.len() {
+            return None;
+        }
+        Some(u64::from_le_bytes([
+            self.mem[idx],
+            self.mem[idx + 1],
+            self.mem[idx + 2],
+            self.mem[idx + 3],
+            self.mem[idx + 4],
+            self.mem[idx + 5],
+            self.mem[idx + 6],
+            self.mem[idx + 7],
+        ]))
+    }
+
+    /// Simpan 8 byte ke memori pada alamat `addr` (little-endian).
+    pub fn simpan_u64(&mut self, addr: u64, nilai: u64) -> bool {
+        let idx = addr as usize;
+        if idx + 8 > self.mem.len() {
+            return false;
+        }
+        let bytes = nilai.to_le_bytes();
+        self.mem[idx..idx + 8].copy_from_slice(&bytes);
+        true
+    }
+}
+
 /// Kontrak implementasi method native yang dapat dipanggil melalui JNI.
 pub trait NativeMethod: Send + Sync {
     fn call(&self, args: &[JniValue]) -> JniResult<JniValue>;
@@ -399,7 +471,8 @@ impl JniEnv {
             .native_code
             .get(&(class_nama.to_owned(), method_nama.to_owned()))
         {
-            return kode.execute(args);
+            let mut cpu = Arm64Cpu::baru(4096);
+            return kode.execute(&mut cpu, args);
         }
 
         // Fallback ke native_methods (closure)
@@ -544,18 +617,18 @@ impl JavaVm {
     /// `JNIEnv*` (dikirim sebagai `env_ptr`) dan `void* reserved` (dikirim
     /// sebagai 0), lalu mengembalikan `jint` (versi JNI yang didukung).
     ///
-    /// Eksekusi kode native asli melalui translasi ARM64 → x86_64 masih
-    /// terbatas pada subset instruksi sederhana. Untuk library kompleks
-    /// (seperti game Unity dengan libunity.so 25MB), terjemahan tidak
-    /// dapat menghasilkan kode x86_64 yang valid. Dalam hal ini, fungsi
-    /// mengembalikan `JNI_VERSION_1_6` (0x00010006) sebagai indikasi
-    /// bahwa library telah diakui, tanpa mengeksekusi kode native asli
-    /// yang mungkin menyebabkan segfault.
+    /// Kode native yang diterjemahkan (ARM64 → x86_64) dapat didaftarkan
+    /// sebagai method native melalui `daftarkan_native_dari_elf`, tetapi
+    /// dieksekusi hanya saat pemanggil secara eksplisit meminta eksekusi
+    /// (melalui `NativeCode::execute` dengan `Arm64Cpu`). `panggil_jni_on_load`
+    /// sendiri TIDAK mengeksekusi kode native secara langsung untuk
+    /// menghindari segfault (SIGSEGV tidak dapat ditangani oleh
+    /// `catch_unwind`). Untuk library kompleks seperti Unity, fungsi
+    /// kembali ke `JNI_VERSION_1_6` (0x00010006).
     pub fn panggil_jni_on_load(&mut self, nama_library: &str, env_ptr: i64) -> JniResult<JniValue> {
-        // Coba daftarkan dan eksekusi JNI_OnLoad melalui translasi ELF.
-        // Jika gagal (tidak ada simbol, codegen gagal, atau eksekusi
-        // panic), kembali ke nilai default JNI_VERSION_1_6 agar aplikasi
-        // dapat melanjutkan tanpa crash.
+        // Coba daftarkan JNI_OnLoad sebagai method native dari ELF agar
+        // simbol tersedia untuk pemanggilan nanti via panggil_native.
+        // Eksekusi tidak dilakukan di sini (segfault risk).
         let _ = env_ptr;
         let _ = self.daftarkan_native_dari_elf(
             nama_library,
@@ -563,10 +636,8 @@ impl JavaVm {
             "Lcom/contoh/JNI_OnLoad;",
             "onLoad",
         );
-        // Jangan sebenarnya mengeksekusi kode x86_64 yang di-hasilkan
-        // translasi — untuk library ARM64 kompleks hasil translasi sering
-        // tidak valid dan menyebabkan segfault. Kembalikan versi JNI
-        // default sebagai tanda library telah diakui.
+
+        // Kembalikan JNI_VERSION_1_6 sebagai tanda library telah diakui.
         Ok(JniValue::Int(0x00010006)) // JNI_VERSION_1_6
     }
 }
@@ -858,9 +929,9 @@ mod tests {
     /// Fase 8: pemanggilan otomatis `JNI_OnLoad` dari library native.
     ///
     /// Karena `panggil_jni_on_load` tidak mengeksekusi kode native asli
-    /// (untuk mencegah segfault pada library ARM64 kompleks), tes ini
-    /// hanya memverifikasi bahwa fungsi mengembalikan JNI_VERSION_1_6
-    /// bila library telah terdaftar.
+    /// (untuk mencegah segfault SIGSEGV yang tidak dapat ditangani oleh
+    /// catch_unwind), tes ini hanya memverifikasi bahwa fungsi mengembalikan
+    /// JNI_VERSION_1_6 bila library telah terdaftar.
     #[test]
     fn jvm_panggil_jni_on_load() {
         let mut jvm = JavaVm::baru();
@@ -987,7 +1058,9 @@ mod tests {
         // MOV EAX, 42 = B8 2A 00 00 00 ; RET = C3
         let kode: Vec<u8> = vec![0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3];
         let nc = NativeCode::new(&kode).expect("NativeCode harus berhasil");
-        let result = nc.execute(&[]).expect("execute harus berhasil");
+        let mut cpu = Arm64Cpu::baru(4096);
+        let result = nc.execute(&mut cpu, &[]).expect("execute harus berhasil");
         assert_eq!(result, JniValue::Int(42));
+        assert_eq!(cpu.baca_x(0), 42);
     }
 }

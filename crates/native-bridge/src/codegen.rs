@@ -7,6 +7,7 @@
 //! Jmp, JmpCond, Label, Nop, Call. Instruksi yang tidak didukung dikembalikan
 //! sebagai error agar tidak dijalankan secara diam-diam.
 
+use crate::Arm64Cpu;
 use crate::JniError;
 use crate::JniResult;
 use crate::JniValue;
@@ -1001,19 +1002,23 @@ impl NativeCode {
         }
     }
 
-    /// Eksekusi kode native dengan argumen System V AMD64 ABI.
+    /// Eksekusi kode native dengan status CPU ARM64 dan argumen JNI.
     ///
-    /// Argumen Int/Long di-pass dalam RDI, RSI, RDX, RCX, R8, R9.
-    /// Hasil di-ambil dari RAX sebagai i64 (dikonversi ke JniValue::Int).
+    /// Argumen Int/Long dari `args` ditulis ke register X0-X5 CPU ARM64,
+    /// lalu di-pass ke register x86_64 RDI-R9 (System V AMD64 ABI) saat
+    /// memanggil kode mesin yang diterjemahkan. Nilai kembali dibaca dari
+    /// x86_64 RAX dan disimpan ke CPU X0, lalu dikembalikan sebagai
+    /// `JniValue::Int`.
     ///
     /// Pemanggilan dibungkus dengan `std::panic::catch_unwind` sehingga
     /// panic dari kode native tidak menjatuhkan host (crash isolation,
     /// fase 4 Production). Jika panic terjadi, mengembalikan error
     /// `JniError::NativeCrash` yang dapat dilaporkan ke crash-reporter.
-    pub fn execute(&self, args: &[JniValue]) -> JniResult<JniValue> {
+    pub fn execute(&self, cpu: &mut Arm64Cpu, args: &[JniValue]) -> JniResult<JniValue> {
         type NativeFn = extern "C" fn(i64, i64, i64, i64, i64, i64) -> i64;
         let func: NativeFn = unsafe { std::mem::transmute(self.mmap_addr) };
 
+        // Tulis argumen JNI ke register ARM64 X0-X5.
         let get_int = |args: &[JniValue], i: usize| -> i64 {
             args.get(i)
                 .and_then(|a| match a {
@@ -1024,18 +1029,26 @@ impl NativeCode {
                 .unwrap_or(0)
         };
 
-        let a = get_int(args, 0);
-        let b = get_int(args, 1);
-        let c = get_int(args, 2);
-        let d = get_int(args, 3);
-        let e = get_int(args, 4);
-        let f = get_int(args, 5);
+        for (i, _arg) in args.iter().enumerate().take(6) {
+            cpu.tulis_x(i as u32, get_int(args, i) as u64);
+        }
+
+        let a = cpu.baca_x(0) as i64;
+        let b = cpu.baca_x(1) as i64;
+        let c = cpu.baca_x(2) as i64;
+        let d = cpu.baca_x(3) as i64;
+        let e = cpu.baca_x(4) as i64;
+        let f = cpu.baca_x(5) as i64;
 
         let result =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| func(a, b, c, d, e, f)));
 
         match result {
-            Ok(value) => Ok(JniValue::Int(value as i32)),
+            Ok(value) => {
+                // Simpan nilai kembali ke CPU X0.
+                cpu.tulis_x(0, value as u64);
+                Ok(JniValue::Int(value as i32))
+            }
             Err(_panic) => Err(JniError::NativeCrash(
                 "kode native memicu panic (crash isolation)".to_string(),
             )),
