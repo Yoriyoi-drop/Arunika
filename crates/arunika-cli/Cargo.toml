@@ -16,6 +16,7 @@ arunika-crash-reporter = { path = "../crash-reporter" }
 arunika-sandbox-manager = { path = "../sandbox-manager" }
 libc = "0.2"
 serde_json = "1"
+apk-info = "1.0.13"
 
 [dev-dependencies]
 arunika-test-fixtures = { path = "../test-fixtures" }

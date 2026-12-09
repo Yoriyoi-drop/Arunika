@@ -381,6 +381,24 @@ impl AndroidNativeMethods {
         Ok(bitmap_id)
     }
 
+    /// Muat gambar PNG dari data byte mentah dan daftarkan sebagai Bitmap
+    /// di GraphicsEngine.
+    ///
+    /// `nama` digunakan hanya untuk pesan error. Data harus berupa PNG yang
+    /// valid. Mengembalikan ID Bitmap yang telah didaftarkan.
+    pub fn muat_gambar_dari_data(&self, nama: &str, data: &[u8]) -> Result<u64, String> {
+        let bitmap = arunika_graphics_engine::Bitmap::from_png_bytes(data)
+            .ok_or_else(|| format!("gagal dekode PNG: {nama}"))?;
+        let mut g = self.graphics_engine.lock().expect("kunci engine grafis");
+        let id = g
+            .buat_bitmap(bitmap.lebar, bitmap.tinggi)
+            .map_err(|e| format!("{e}"))?;
+        if let Some(b) = g.bitmap_mut(id) {
+            b.piksel = bitmap.piksel;
+        }
+        Ok(id)
+    }
+
     /// Kegadaan jembatan EGL yang diamati runtime (swap count, surface terakhir, dll).
     pub fn egl_state(&self) -> egl::EglState {
         self.egl_state.lock().expect("kunci state EGL").clone()

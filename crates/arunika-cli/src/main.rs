@@ -1,3 +1,4 @@
+use apk_info::ZipEntry;
 use arunika_activity_runtime::{ActivityManager, ActivityState, ComponentName, Intent};
 use arunika_apk_loader::{ApkReport, inspect_apk};
 use arunika_compat_db::CompatibilityReport;
@@ -936,6 +937,23 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
         for nama in &loaded_libraries {
             if let Err(e) = resolver.panggil_jni_on_load(nama, 0) {
                 eprintln!("Peringatan: JNI_OnLoad pada library native '{nama}' gagal: {e}");
+            }
+        }
+    }
+    // Muat aset gambar PNG asli dari APK res/ sebagai bitmap GraphicsEngine.
+    // Ini menampilkan konten asli dari APK (bukan placeholder hitam/gradient
+    // buatan) saat window di-presentasikan.
+    if let Ok(zip) = ZipEntry::open(path) {
+        for entry_name in zip.namelist() {
+            if entry_name.starts_with("res/") && entry_name.ends_with(".png") {
+                match zip.read(entry_name) {
+                    Ok((data, _)) => {
+                        let _ = resolver.muat_gambar_dari_data(entry_name, &data);
+                    }
+                    Err(e) => {
+                        eprintln!("Peringatan: tidak dapat membaca PNG '{entry_name}': {e}");
+                    }
+                }
             }
         }
     }

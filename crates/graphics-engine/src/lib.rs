@@ -206,6 +206,20 @@ impl Bitmap {
             a: self.piksel[i + 3],
         })
     }
+
+    /// Buat Bitmap dari data PNG (RGBA).
+    ///
+    /// Mengembalikan `None` bila data tidak valid sebagai PNG atau tidak
+    /// dapat didekode. Piksel PNG dikonversi ke RGBA 32-bit (format
+    /// GraphicsEngine).
+    pub fn from_png_bytes(data: &[u8]) -> Option<Self> {
+        let img = image::load_from_memory(data).ok()?;
+        let rgba = img.to_rgba8();
+        let (lebar, tinggi) = rgba.dimensions();
+        let mut bitmap = Self::baru(0, lebar, tinggi).ok()?;
+        bitmap.piksel = rgba.into_raw();
+        Some(bitmap)
+    }
 }
 
 /// Kanvas gambar yang menargetkan sebuah Bitmap.
@@ -1145,5 +1159,33 @@ mod tests {
         assert_eq!(b.baca_piksel(0, 0), Some(Color::WHITE));
         assert_eq!(b.baca_piksel(5, 5), Some(Color::WHITE));
         assert_eq!(b.baca_piksel(0, 5), Some(Color::WHITE));
+    }
+
+    #[test]
+    fn from_png_bytes_mengembalikan_bitmap_dari_data_png() {
+        // Buat PNG 2x2 merah di memori menggunakan image crate.
+        let mut buf = Vec::new();
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+        {
+            let mut cursor = std::io::Cursor::new(&mut buf);
+            img.write_to(&mut cursor, image::ImageFormat::Png)
+                .expect("tulis PNG berhasil");
+        }
+
+        let bitmap = Bitmap::from_png_bytes(&buf).expect("PNG harus dapat didekode");
+        assert_eq!(bitmap.lebar, 2);
+        assert_eq!(bitmap.tinggi, 2);
+        assert_eq!(bitmap.piksel.len(), 16);
+        // Semua piksel merah (RGBA: 255, 0, 0, 255).
+        for i in (0..16).step_by(4) {
+            assert_eq!(&bitmap.piksel[i..i + 4], &[255, 0, 0, 255]);
+        }
+    }
+
+    #[test]
+    fn from_png_bytes_data_tidak_valid_mengembalikan_none() {
+        assert!(Bitmap::from_png_bytes(&[0, 0, 0, 0]).is_none());
+        assert!(Bitmap::from_png_bytes(b"bukan png").is_none());
+        assert!(Bitmap::from_png_bytes(&[]).is_none());
     }
 }
