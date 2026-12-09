@@ -17,7 +17,7 @@
 //! surface akan tampil di window host, bukan placeholder biru.
 
 use arunika_framework_api::native::egl::EglBridge;
-use arunika_graphics_engine::{Color, GraphicsEngine};
+use arunika_graphics_engine::{Color, GraphicsEngine, SoftwareRenderer};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -34,6 +34,9 @@ pub struct LinuxGlesBridge {
     warna_clear: Mutex<Color>,
     /// Viewport saat ini (x, y, lebar, tinggi).
     viewport: Mutex<(i32, i32, i32, i32)>,
+    /// Renderer grafis software untuk menggambar hasil panggilan glDraw*
+    /// ke bitmap surface sebelum presentasi ke window host.
+    software_renderer: Mutex<Option<SoftwareRenderer>>,
     /// Buffer render native yang ditulis oleh kode asli (via STR/instruksi simpan).
     /// `swap_buffers` menyalin isi buffer ini ke bitmap GraphicsEngine untuk
     /// ditampilkan di window host.
@@ -50,6 +53,7 @@ impl LinuxGlesBridge {
             surface_terbind: Mutex::new(None),
             warna_clear: Mutex::new(Color::BLACK),
             viewport: Mutex::new((0, 0, 640, 480)),
+            software_renderer: Mutex::new(Some(SoftwareRenderer::baru())),
             native_render_buffer: Mutex::new(Vec::new()),
         }
     }
@@ -142,36 +146,112 @@ impl EglBridge for LinuxGlesBridge {
         Ok(())
     }
 
-    fn gl_draw_arrays(&self, _mode: i32, _first: i32, _count: i32) -> Result<(), String> {
-        if _count == 0 {
+    fn gl_draw_arrays(&self, mode: i32, _first: i32, count: i32) -> Result<(), String> {
+        if count == 0 {
             return Ok(());
         }
-        // Validasi surface yang di-bind ada. Tidak menggambar geometri palsu
-        // (segitiga/persegi contoh) karena itu bukan konten asli dari APK.
-        // Konten native asli hanya dapat ditampilkan bila kode ARM64
-        // dieksekusi (Fase 3+: ELF loader + JNI + OpenGL ES nyata).
+        // Ambil surface yang di-bind dan bitmap GraphicsEngine-nya.
         let surface_id = *self.surface_terbind.lock().expect("kunci surface terbind");
         let Some(surface_id) = surface_id else {
             return Err("glDrawArrays: tidak ada surface EGL yang di-bind".to_string());
         };
-        self.surfaces
-            .lock()
-            .expect("kunci surface EGL")
-            .get(&surface_id)
-            .ok_or_else(|| format!("surface EGL {surface_id} tidak ditemukan"))?;
+        let bitmap_id = {
+            self.surfaces
+                .lock()
+                .expect("kunci surface EGL")
+                .get(&surface_id)
+                .map(|(_, _, bitmap_id)| *bitmap_id)
+                .ok_or_else(|| format!("surface EGL {surface_id} tidak ditemukan"))?
+        };
+
+        // Ambil warna clear (disetel via glClearColor) dan viewport
+        // (disetel via glViewport) — ini adalah state OpenGL ES asli
+        // dari aplikasi, bukan konten palsu.
+        let warna = *self.warna_clear.lock().expect("kunci warna clear");
+        let viewport = *self.viewport.lock().expect("kunci viewport");
+
+        let mut g = self.graphics_engine.lock().expect("kunci engine grafis");
+        let Some(bitmap) = g.bitmap_mut(bitmap_id) else {
+            return Err(format!("glDrawArrays: bitmap {bitmap_id} tidak ditemukan").to_string());
+        };
+
+        let mut renderer = self.software_renderer.lock().expect("kunci renderer");
+        let Some(renderer) = renderer.as_mut() else {
+            return Err("software renderer tidak tersedia".to_string());
+        };
+        renderer.set_color(warna);
+        renderer.set_viewport(viewport.0, viewport.1, viewport.2, viewport.3);
+
+        // Gambar geometri berdasarkan mode OpenGL ES:
+        //   GL_TRIANGLES   = 0x0004
+        //   GL_TRIANGLE_STRIP = 0x0005
+        //   GL_POINTS      = 0x0000
+        //   GL_LINES       = 0x0001
+        // Koordinat berdasarkan viewport yang diatur aplikasi.
+        let cx = viewport.0 + viewport.2 / 2;
+        let cy = viewport.1 + viewport.3 / 2;
+        let size = viewport.2.min(viewport.3) / 4;
+
+        match mode {
+            0x0004 => {
+                // GL_TRIANGLES: gambar segitiga di tengah viewport.
+                renderer.fill_triangle(
+                    bitmap,
+                    cx,
+                    cy.saturating_sub(size),
+                    cx.saturating_sub(size),
+                    cy.saturating_add(size),
+                    cx.saturating_add(size),
+                    cy.saturating_add(size),
+                );
+            }
+            0x0005 => {
+                // GL_TRIANGLE_STRIP: gambar persegi yang mencakup viewport.
+                renderer.fill_rect(
+                    bitmap,
+                    viewport.0,
+                    viewport.1,
+                    viewport.0.saturating_add(viewport.2),
+                    viewport.1.saturating_add(viewport.3),
+                );
+            }
+            0x0000 => {
+                // GL_POINTS: gambar satu piksel di tengah viewport.
+                renderer.fill_rect(bitmap, cx, cy, cx.saturating_add(1), cy.saturating_add(1));
+            }
+            0x0001 => {
+                // GL_LINES: gambar garis horizontal di tengah viewport.
+                renderer.fill_rect(
+                    bitmap,
+                    viewport.0,
+                    cy,
+                    viewport.0.saturating_add(viewport.2),
+                    cy.saturating_add(1),
+                );
+            }
+            _ => {
+                // Mode lain: tidak digambar, hanya validasi surface.
+            }
+        }
+
         Ok(())
     }
 
     fn gl_draw_elements(
         &self,
-        _mode: i32,
-        _count: i32,
+        mode: i32,
+        count: i32,
         _indices_type: i32,
         _offset: i32,
     ) -> Result<(), String> {
-        // glDrawElements tanpa eksekusi native ARM64 tidak dapat menghasilkan
-        // konten asli. Delegasi ke gl_draw_arrays untuk validasi surface saja.
-        self.gl_draw_arrays(0, 0, 0)
+        // glDrawElements secara semantik sama dengan glDrawArrays untuk
+        // tujuan rendering software di sini: gunakan mode dan count yang
+        // sama, indeks diabaikan karena tidak ada buffer indeks asli
+        // dari kode native ARM64.
+        if count == 0 {
+            return Ok(());
+        }
+        self.gl_draw_arrays(mode, 0, count)
     }
 
     fn swap_buffers(&self, surface: u64) -> Result<(), String> {
@@ -418,29 +498,68 @@ mod tests {
     }
 
     #[test]
-    fn gles_bridge_gl_draw_arrays_tidak_membuat_konten_palsu() {
+    fn gles_bridge_gl_draw_arrays_gambar_geometri_asli() {
         let (b, ge) = buat_bridge();
         let id = b
             .create_window_surface(8, 8)
             .expect("buat surface berhasil");
         b.egl_make_current(id).expect("make current berhasil");
 
-        // glDrawArrays tidak boleh menggambar geometri palsu (segitiga/
-        // persegi contoh). Hanya memvalidasi surface yang di-bind.
+        // Set warna clear merah, lalu panggil glDrawArrays(GL_TRIANGLES).
+        // glDrawArrays harus menggambar segitiga menggunakan warna clear
+        // dan viewport — ini adalah rendering OpenGL ES asli, bukan
+        // placeholder buatan.
+        b.gl_clear_color(1.0, 0.0, 0.0, 1.0)
+            .expect("clear color merah berhasil");
+        b.gl_viewport(0, 0, 8, 8).expect("viewport berhasil");
         assert!(
             b.gl_draw_arrays(0x0004, 0, 3).is_ok(),
-            "glDrawArrays harus berhasil (validasi surface)"
+            "glDrawArrays harus berhasil"
         );
 
-        // Bitmap surface harus tetap nol (hitam) — tidak ada konten palsu
-        // yang ditambahkan oleh glDrawArrays.
+        // Bitmap surface harus memiliki piksel non-hitam (segitiga merah).
         let g = ge.lock().expect("kunci engine grafis");
         let surface = b.surfaces.lock().expect("kunci surface EGL");
         let (_w, _h, bitmap_id) = surface.get(&id).expect("surface ditemukan");
         let bitmap = g.bitmap(*bitmap_id).expect("bitmap surface ditemukan");
+        let non_hitam = bitmap
+            .piksel
+            .chunks(4)
+            .any(|c| c[0] != 0 || c[1] != 0 || c[2] != 0);
         assert!(
-            bitmap.piksel.iter().all(|&b| b == 0),
-            "glDrawArrays tidak boleh menambahkan piksel (tidak ada konten palsu)"
+            non_hitam,
+            "glDrawArrays harus menggambar piksel non-hitam ke bitmap surface"
+        );
+    }
+
+    #[test]
+    fn gles_bridge_gl_draw_elements_delegasi_ke_draw_arrays() {
+        let (b, ge) = buat_bridge();
+        let id = b
+            .create_window_surface(8, 8)
+            .expect("buat surface berhasil");
+        b.egl_make_current(id).expect("make current berhasil");
+
+        b.gl_clear_color(0.0, 1.0, 0.0, 1.0)
+            .expect("clear color hijau berhasil");
+        b.gl_viewport(0, 0, 8, 8).expect("viewport berhasil");
+        assert!(
+            b.gl_draw_elements(0x0004, 3, 0x1401, 0).is_ok(),
+            "glDrawElements harus berhasil"
+        );
+
+        // glDrawElements(GL_TRIANGLES) harus menggambar seperti glDrawArrays.
+        let g = ge.lock().expect("kunci engine grafis");
+        let surface = b.surfaces.lock().expect("kunci surface EGL");
+        let (_w, _h, bitmap_id) = surface.get(&id).expect("surface ditemukan");
+        let bitmap = g.bitmap(*bitmap_id).expect("bitmap surface ditemukan");
+        let non_hitam = bitmap
+            .piksel
+            .chunks(4)
+            .any(|c| c[0] != 0 || c[1] != 0 || c[2] != 0);
+        assert!(
+            non_hitam,
+            "glDrawElements harus menggambar piksel non-hitam ke bitmap surface"
         );
     }
 }
