@@ -612,17 +612,19 @@ impl X86_64Codegen {
         Ok(())
     }
 
-    /// Emit MOV r64, imm32: B8 + r0 imm32 (hanya register low Rax..Rdi,
-    /// tanpa REX.W; register R8..R15 belum didukung di sini).
+    /// Emit MOV r64, imm32: REX.W + 0xC7 /0 + modrm + imm32 (register R8..R15
+    /// butuh REX.W + REX.B; register Rax..Rdi tanpa REX pakai B8 + r0).
     fn emit_mov_reg_imm(&mut self, dst: X86Reg, imm: i64) -> JniResult<()> {
         if dst.needs_rex() {
-            return Err(JniError::InvalidType(format!(
-                "register x86_64 {:?} memerlukan REX.W (belum didukung)",
-                dst
-            )));
+            // REX.W (0x48) + REX.B (0x01) = 0x49, MOV r/m64, imm32
+            self.emit_byte(0x49);
+            self.emit_byte(0xC7);
+            self.emit_modrm(0, 0, dst.code());
+            self.emit_bytes(&(imm as i32).to_le_bytes());
+        } else {
+            self.emit_byte(0xB8 | dst.code());
+            self.emit_bytes(&imm.to_le_bytes()[..4]);
         }
-        self.emit_byte(0xB8 | dst.code());
-        self.emit_bytes(&imm.to_le_bytes()[..4]);
         Ok(())
     }
 

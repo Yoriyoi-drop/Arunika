@@ -526,11 +526,74 @@ impl JavaVm {
     ///
     /// Library disimpan agar dapat dicari simbolnya nanti. Eksekusi kode
     /// native asli dari library belum diimplementasikan (butuh translasi ISA).
+    /// Simbol dapat didaftarkan sebagai method native melalui
+    /// `daftarkan_native_dari_elf` atau `daftarkan_semua_native_dari_library`
+    /// saat diperlukan.
     pub fn muat_library<P: AsRef<Path>>(&mut self, path: P) -> JniResult<ElfLibrary> {
         let library = ElfLibrary::muat(&path)?;
         let nama = library.nama.clone();
         self.libraries.insert(nama.clone(), library.clone());
         Ok(library)
+    }
+
+    /// Daftarkan semua simbol yang diekspor dari `nama_library` sebagai
+    /// method native pada `JniEnv`.
+    ///
+    /// Setiap simbol dalam tabel simbol ELF diterjemahkan (ARM64 → x86_64)
+    /// dan didaftarkan dengan nama class/method yang dihasilkan dari nama
+    /// simbol. Class name berasal dari nama library (tanpa `lib` prefix dan
+    /// `.so` suffix), method name adalah nama simbol yang disaring karakter
+    /// yang tidak valid untuk identifier Java.
+    ///
+    /// Ini memungkinkan bytecode DEX memanggil method native apa pun dari
+    /// library (mis. fungsi rendering Unity) dan kode yang diterjemahkan
+    /// akan dieksekusi via `NativeCode::execute_subprocess` dengan isolasi
+    /// SIGSEGV.
+    pub fn daftarkan_semua_native_dari_library(&mut self, nama_library: &str) -> JniResult<()> {
+        let library = self
+            .cari_library(nama_library)
+            .ok_or_else(|| JniError::ElfLoad(format!("library '{nama_library}' belum dimuat")))?;
+
+        // Buat class name dari nama library: libfoo.so → Lcom/foo/Native;
+        let class_nama = nama_library
+            .strip_prefix("lib")
+            .unwrap_or(nama_library)
+            .strip_suffix(".so")
+            .unwrap_or(nama_library)
+            .replace(['-', '.'], "_");
+        let class_nama = format!("Lcom/{}/Native;", class_nama);
+
+        let library_clone = library.clone();
+        for nama_simbol in library_clone.simbol.keys() {
+            // Method name: sanitisasi nama simbol (hanya alfanumerik + _)
+            let method_nama: String = nama_simbol
+                .chars()
+                .map(|c| {
+                    if c.is_alphanumeric() || c == '_' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            // Method name tidak boleh diawali angka
+            let method_nama = if method_nama
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_digit())
+                .unwrap_or(false)
+            {
+                format!("n_{method_nama}")
+            } else {
+                method_nama
+            };
+            if method_nama.is_empty() {
+                continue;
+            }
+
+            self.daftarkan_native_dari_elf(nama_library, nama_simbol, &class_nama, &method_nama)?;
+        }
+        Ok(())
     }
 
     /// Cari library ELF yang telah dimuat berdasarkan nama.
