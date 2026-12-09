@@ -589,8 +589,8 @@ impl Default for X86_64Codegen {
 pub struct NativeCode {
     mmap_addr: *mut u8,
     mmap_size: usize,
-    #[allow(dead_code)]
-    code: Vec<u8>, // disimpan untuk debugging dan Drop
+    /// Kode mesin (disimpan untuk debugging dan Drop).
+    pub(crate) code: Vec<u8>,
 }
 
 impl NativeCode {
