@@ -471,7 +471,7 @@ impl JniEnv {
             .get(&(class_nama.to_owned(), method_nama.to_owned()))
         {
             let mut cpu = Arm64Cpu::baru(4096);
-            return kode.execute(&mut cpu, args);
+            return kode.execute_subprocess(&mut cpu, args);
         }
 
         // Fallback ke native_methods (closure)
@@ -1062,5 +1062,43 @@ mod tests {
         let result = nc.execute(&mut cpu, &[]).expect("execute harus berhasil");
         assert_eq!(result, JniValue::Int(42));
         assert_eq!(cpu.baca_x(0), 42);
+    }
+
+    /// Subprocess execution harus menghasilkan hasil yang sama dengan execute
+    /// langsung untuk kode sederhana, dan harus sopravvive SIGSEGV dari
+    /// kode yang rusak.
+    #[test]
+    fn native_eksekusi_subprocess_mov_rax_ret() {
+        use crate::codegen::NativeCode;
+        // MOV EAX, 42 = B8 2A 00 00 00 ; RET = C3
+        let kode: Vec<u8> = vec![0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3];
+        let nc = NativeCode::new(&kode).expect("NativeCode harus berhasil");
+        let mut cpu = Arm64Cpu::baru(4096);
+        let result = nc
+            .execute_subprocess(&mut cpu, &[])
+            .expect("execute_subprocess harus berhasil");
+        assert_eq!(result, JniValue::Int(42));
+        assert_eq!(cpu.baca_x(0), 42);
+    }
+
+    /// Subprocess harus mengembalikan NativeCrash saat kode menyebabkan SIGSEGV
+    /// (akses memori nol), tanpa menjatuhkan proses induk.
+    #[test]
+    fn native_eksekusi_subprocess_segv_isolation() {
+        use crate::codegen::NativeCode;
+        // XOR RAX, RAX = 0x48 0x31 0xC0 (RAX = 0)
+        // MOV RAX, [RAX] = 0x48 0x8B 0x00 (dereference NULL -> SIGSEGV)
+        let kode: Vec<u8> = vec![0x48, 0x31, 0xC0, 0x48, 0x8B, 0x00, 0xC3];
+        let nc = NativeCode::new(&kode).expect("NativeCode harus berhasil");
+        let mut cpu = Arm64Cpu::baru(4096);
+        let result = nc.execute_subprocess(&mut cpu, &[]);
+        assert!(
+            result.is_err(),
+            "execute_subprocess harus gagal saat SIGSEGV terjadi"
+        );
+        assert!(
+            matches!(result.unwrap_err(), crate::JniError::NativeCrash(_)),
+            "error harus berupa NativeCrash"
+        );
     }
 }

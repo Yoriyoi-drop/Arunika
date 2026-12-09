@@ -1054,6 +1054,102 @@ impl NativeCode {
             )),
         }
     }
+
+    /// Eksekusi kode native dalam proses anak (subprocess) dengan isolasi
+    /// SIGSEGV.
+    ///
+    /// Fork proses anak yang mem-map ulang kode x86_64, mengeksekusinya,
+    /// dan menulis hasil kembali melalui pipe. Proses induk menunggu anak
+    /// selesai dan membaca hasil. Jika anak mati karena SIGSEGV (atau sinyal
+    /// lain), induk mengembalikan `JniError::NativeCrash` tanpa jatuh bersama
+    /// anak. Ini adalah isolasi crash yang benar-benar aman — SIGSEGV tidak
+    /// dapat ditangani oleh `catch_unwind` dalam proses yang sama.
+    ///
+    /// Catatan: Hasil nilai kembali (X0/RAX) disinkronkan ke CPU, tetapi
+    /// perubahan register X1-X30 dan memori tidak disinkronkan kembali (hanya
+    /// nilai return yang relevan untuk use case JNI_OnLoad saat ini).
+    pub fn execute_subprocess(&self, cpu: &mut Arm64Cpu, args: &[JniValue]) -> JniResult<JniValue> {
+        // Buat pipe untuk komunikasi anak -> induk (hanya hasil return).
+        let mut pipefd: [libc::c_int; 2] = [0, 0];
+        if unsafe { libc::pipe(pipefd.as_mut_ptr()) } != 0 {
+            return Err(JniError::NativeCrash(
+                "gagal membuat pipe untuk subprocess".to_string(),
+            ));
+        }
+
+        // Siapkan argumen sebelum fork (borrow checker: args tidak boleh
+        // dipinjam setelah fork karena child process memiliki salinan sendiri).
+        let get_int = |args: &[JniValue], i: usize| -> i64 {
+            args.get(i)
+                .and_then(|a| match a {
+                    JniValue::Int(v) => Some(*v as i64),
+                    JniValue::Long(v) => Some(*v),
+                    _ => None,
+                })
+                .unwrap_or(0)
+        };
+        let a = get_int(args, 0);
+        let b = get_int(args, 1);
+        let c = get_int(args, 2);
+        let d = get_int(args, 3);
+        let e = get_int(args, 4);
+        let f = get_int(args, 5);
+        let mmap_addr = self.mmap_addr;
+
+        let result = unsafe {
+            match libc::fork() {
+                0 => {
+                    // --- Proses anak ---
+                    libc::close(pipefd[0]); // Tutup baca, gunakan tulis
+
+                    type NativeFn = extern "C" fn(i64, i64, i64, i64, i64, i64) -> i64;
+                    let func: NativeFn = std::mem::transmute(mmap_addr);
+
+                    let result = func(a, b, c, d, e, f);
+
+                    // Tulis hasil ke pipe (8 byte little-endian i64).
+                    let result_bytes = result.to_le_bytes();
+                    let _ = libc::write(pipefd[1], result_bytes.as_ptr() as *const libc::c_void, 8);
+                    libc::close(pipefd[1]);
+                    libc::_exit(0);
+                }
+                pid => {
+                    // --- Proses induk ---
+                    libc::close(pipefd[1]); // Tutup tulis, gunakan baca
+
+                    let mut result_bytes: [u8; 8] = [0; 8];
+                    let _ =
+                        libc::read(pipefd[0], result_bytes.as_mut_ptr() as *mut libc::c_void, 8);
+                    libc::close(pipefd[0]);
+
+                    let mut status: libc::c_int = 0;
+                    libc::waitpid(pid, &mut status, 0);
+
+                    // Cek apakah anak mati karena sinyal (SIGSEGV, dll).
+                    if (status & 0x7F) != 0 {
+                        let sig = status & 0x7F;
+                        return Err(JniError::NativeCrash(format!(
+                            "proses anak dibunuh oleh sinyal {} (SIGSEGV isolation)",
+                            sig
+                        )));
+                    }
+
+                    let result = i64::from_le_bytes(result_bytes);
+                    Ok(JniValue::Int(result as i32))
+                }
+            }
+        };
+
+        // Simpan nilai return ke CPU X0.
+        cpu.tulis_x(
+            0,
+            match &result {
+                Ok(JniValue::Int(v)) => *v as u64,
+                _ => 0,
+            },
+        );
+        result
+    }
 }
 
 impl Drop for NativeCode {
