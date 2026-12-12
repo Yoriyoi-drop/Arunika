@@ -192,6 +192,14 @@ impl super::AndroidNativeMethods {
                     gfx.piksel.copy_from_slice(&pixels);
                 }
             }
+            // Tandai bitmap ini sebagai konten presentable (asli dari APK)
+            // agar window menampilkan konten aplikasi, bukan placeholder.
+            if let Some(graphics_id) = graphics_id {
+                *self
+                    .presentable_bitmap_id
+                    .lock()
+                    .expect("kunci bitmap presentable") = Some(graphics_id);
+            }
         }
         let bitmap_size = bitmap.and_then(|bitmap_id| {
             self.graphics_engine
@@ -956,6 +964,12 @@ impl super::AndroidNativeMethods {
             .lock()
             .expect("kunci bitmap terakhir");
         *last = Some(bitmap_id);
+        // Tandai sebagai bitmap presentable (konten asli dari layout aplikasi).
+        *self
+            .presentable_bitmap_id
+            .lock()
+            .expect("kunci bitmap presentable") = Some(bitmap_id);
+        drop(last);
         bounds
     }
 }

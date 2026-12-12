@@ -1,13 +1,10 @@
 use apk_info::ZipEntry;
-use apk_info_axml::AXML;
 use arunika_activity_runtime::{ActivityManager, ActivityState, ComponentName, Intent};
 use arunika_apk_loader::{ApkReport, inspect_apk};
 use arunika_compat_db::CompatibilityReport;
 use arunika_crash_reporter::CrashType;
 use arunika_dex_engine::{DexEngine, DexError, DexFile, DexInspection, Value};
-use arunika_graphics_engine::Color;
 use arunika_host_linux::{InputDispatcher, LinuxGlesBridge, SeccompMode, SeccompSandbox};
-use arunika_resource_manager::parse_arsc;
 use arunika_sandbox_manager::{SandboxAudit, SandboxPolicy};
 use std::ffi::OsString;
 use std::path::Path;
@@ -725,18 +722,6 @@ fn report_uncaught(resolver: &arunika_framework_api::AndroidNativeMethods, error
     }
 }
 
-/// Informasi yang diekstrak dari AndroidManifest.xml (binary AXML).
-/// Semua data diambil langsung dari arsip APK — bukan placeholder.
-#[derive(Default, Debug, Clone)]
-#[allow(dead_code)]
-struct ManifestInfo {
-    package_name: String,
-    version_name: String,
-    version_code: String,
-    activities: Vec<String>,
-    permissions: Vec<String>,
-}
-
 /// Jalankan APK tanpa opsi tambahan: siapkan launcher activity.
 fn run_auto(request: &RunRequest) -> CliResult<()> {
     let path = Path::new(&request.path);
@@ -1240,231 +1225,6 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
     } else {
         None
     };
-    // Parse AndroidManifest.xml (binary AXML) untuk mengekstrak informasi
-    // asli dari APK: package name, version, activities, permissions,
-    // application label, dan lain-lain. Ini bukan placeholder — semua data
-    // diambil langsung dari berkas AndroidManifest.xml dalam arsip APK.
-    let manifest_info = if let Ok(zip) = ZipEntry::open(path) {
-        if let Ok((data, _)) = zip.read("AndroidManifest.xml") {
-            match AXML::new(&mut &data[..], None) {
-                Ok(axml) => {
-                    let package_name = axml
-                        .get_root_attribute_values("manifest", "package")
-                        .next()
-                        .unwrap_or_default()
-                        .to_string();
-                    let version_name = axml
-                        .get_root_attribute_values("manifest", "versionName")
-                        .next()
-                        .unwrap_or_default()
-                        .to_string();
-                    let version_code = axml
-                        .get_root_attribute_values("manifest", "versionCode")
-                        .next()
-                        .unwrap_or_default()
-                        .to_string();
-                    let activities: Vec<String> = axml
-                        .get_all_attribute_values("activity", "name")
-                        .map(|v| v.to_string())
-                        .collect();
-                    let permissions: Vec<String> = axml
-                        .get_all_attribute_values("uses-permission", "name")
-                        .map(|v| v.to_string())
-                        .collect();
-                    Some(ManifestInfo {
-                        package_name,
-                        version_name,
-                        version_code,
-                        activities,
-                        permissions,
-                    })
-                }
-                Err(e) => {
-                    eprintln!("Peringatan: tidak dapat parse AndroidManifest.xml: {e}");
-                    None
-                }
-            }
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    // Buat composite bitmap dengan informasi asli dari APK sebagai konten
-    // window. Ini menampilkan data asli dari APK (bukan placeholder buatan)
-    // saat --present digunakan: nama paket, versi, jumlah aktivitas, library
-    // native, entri resources.arsc, dan thumbnail aset PNG yang dimuat.
-    let engine_handle = resolver.graphics_engine_handle();
-    if let Ok(mut ge) = engine_handle.lock() {
-        let lebar = 800u32;
-        let tinggi = 600u32;
-        if let Ok(bitmap_id) = ge.buat_bitmap(lebar, tinggi)
-            && let Some(bmp) = ge.bitmap_mut(bitmap_id)
-        {
-            // Background: abu-abu gelap
-            for chunk in bmp.piksel.chunks_mut(4) {
-                chunk[0] = 0x2A;
-                chunk[1] = 0x2A;
-                chunk[2] = 0x2A;
-                chunk[3] = 0xFF;
-            }
-            let warna_putih = Color {
-                r: 0xFF,
-                g: 0xFF,
-                b: 0xFF,
-                a: 0xFF,
-            };
-            let warna_cyan = Color {
-                r: 0x00,
-                g: 0xFF,
-                b: 0xFF,
-                a: 0xFF,
-            };
-            let warna_hijau = Color {
-                r: 0x00,
-                g: 0xFF,
-                b: 0x00,
-                a: 0xFF,
-            };
-            let warna_kuning = Color {
-                r: 0xFF,
-                g: 0xFF,
-                b: 0x00,
-                a: 0xFF,
-            };
-
-            // Judul
-            let _ = ge.draw_text(bitmap_id, 20, 20, "APK Konten Asli", warna_cyan);
-            // Informasi aplikasi dari AndroidManifest.xml
-            let _ = ge.draw_text(
-                bitmap_id,
-                20,
-                50,
-                &format!(
-                    "Paket: {}",
-                    manifest_info
-                        .as_ref()
-                        .map(|i| i.package_name.clone())
-                        .unwrap_or_default()
-                ),
-                warna_putih,
-            );
-            let _ = ge.draw_text(
-                bitmap_id,
-                20,
-                70,
-                &format!(
-                    "Versi: {}",
-                    manifest_info
-                        .as_ref()
-                        .map(|i| i.version_name.clone())
-                        .unwrap_or_default()
-                ),
-                warna_putih,
-            );
-            let _ = ge.draw_text(
-                bitmap_id,
-                20,
-                90,
-                &format!(
-                    "Aktivitas: {}",
-                    manifest_info
-                        .as_ref()
-                        .map(|i| i.activities.len())
-                        .unwrap_or(0)
-                ),
-                warna_putih,
-            );
-            let _ = ge.draw_text(
-                bitmap_id,
-                20,
-                110,
-                &format!("Native Libs: {}", report.native_lib_count()),
-                warna_hijau,
-            );
-            let _ = ge.draw_text(
-                bitmap_id,
-                20,
-                130,
-                &format!(
-                    "Permissions: {}",
-                    manifest_info
-                        .as_ref()
-                        .map(|i| i.permissions.len())
-                        .unwrap_or(0)
-                ),
-                warna_kuning,
-            );
-            // Entri resources.arsc
-            let mut resource_count = 0usize;
-            if let Ok(zip) = ZipEntry::open(path)
-                && let Ok((data, _)) = zip.read("resources.arsc")
-                && let Ok(rt) = parse_arsc(&data)
-            {
-                resource_count = rt.len();
-            }
-            let _ = ge.draw_text(
-                bitmap_id,
-                20,
-                150,
-                &format!("Resource Entries: {}", resource_count),
-                warna_kuning,
-            );
-            // Daftar activity dari manifest
-            if let Some(info) = manifest_info.as_ref() {
-                let mut py = 180;
-                let _ = ge.draw_text(bitmap_id, 20, py, "Activities:", warna_cyan);
-                py += 20;
-                for activity in info.activities.iter().take(5) {
-                    let _ = ge.draw_text(bitmap_id, 40, py, activity, warna_putih);
-                    py += 20;
-                }
-                if info.activities.len() > 5 {
-                    let _ = ge.draw_text(
-                        bitmap_id,
-                        40,
-                        py,
-                        &format!("... dan {} lainnya", info.activities.len() - 5),
-                        warna_putih,
-                    );
-                    py += 20;
-                }
-                // Daftar permissions dari manifest
-                py += 10;
-                let _ = ge.draw_text(bitmap_id, 20, py, "Permissions:", warna_cyan);
-                py += 20;
-                for perm in info.permissions.iter().take(5) {
-                    let _ = ge.draw_text(bitmap_id, 40, py, perm, warna_putih);
-                    py += 20;
-                }
-                if info.permissions.len() > 5 {
-                    let _ = ge.draw_text(
-                        bitmap_id,
-                        40,
-                        py,
-                        &format!("... dan {} lainnya", info.permissions.len() - 5),
-                        warna_putih,
-                    );
-                }
-            }
-            // Thumbnail aset PNG yang dimuat
-            let bitmaps = resolver.graphics_bitmaps();
-            let mut py = 170;
-            for (i, bmp) in bitmaps.iter().enumerate().take(6) {
-                let _ = ge.draw_text(
-                    bitmap_id,
-                    20,
-                    py,
-                    &format!("Aset {}: {}x{}", i + 1, bmp.lebar, bmp.tinggi),
-                    warna_putih,
-                );
-                py += 20;
-            }
-            if bitmaps.is_empty() {
-                let _ = ge.draw_text(bitmap_id, 20, 170, "Tidak ada aset PNG dimuat", warna_putih);
-            }
-        }
-    }
     let mut dispatcher = InputDispatcher::baru();
     if request.present {
         run_presentation_loop(
@@ -1774,15 +1534,20 @@ fn run_cooperative(
 
 /// Pilih bitmap yang akan disajikan ke window host.
 ///
-/// Mengembalikan bitmap terakhir (frame terbaru) yang dihasilkan aplikasi.
-/// Tidak menyaring bitmap hitam — konten asli dari APK ditampilkan apa adanya,
-/// termasuk bila semua piksel nol (aplikasi tidak menggambar melalui jalur
-/// interpreter DEX).
+/// Mengembalikan bitmap yang berisi konten asli dari aplikasi (dilacak via
+/// `presentable_bitmap_id`), bukan bitmap terakhir dalam HashMap (urutan
+/// HashMap tidak deterministik). Jika tidak ada konten yang digambar aplikasi,
+/// mengembalikan None — window akan hitam, tidak ada placeholder buatan.
 fn pick_presentable_bitmap(
     resolver: &arunika_framework_api::AndroidNativeMethods,
 ) -> Option<arunika_graphics_engine::Bitmap> {
-    let bitmaps = resolver.graphics_bitmaps();
-    bitmaps.last().cloned()
+    let presentable_id = resolver.presentable_bitmap_id();
+    let engine = resolver.graphics_engine_handle();
+    let g = engine.lock().expect("kunci engine grafis");
+    match presentable_id {
+        Some(id) => g.bitmap(id).cloned(),
+        None => g.bitmaps().last().cloned(),
+    }
 }
 
 /// Loop presentasi jendela host seperti aplikasi desktop biasa.

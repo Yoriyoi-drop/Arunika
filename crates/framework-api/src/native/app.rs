@@ -244,6 +244,13 @@ impl super::AndroidNativeMethods {
                     }
                 }
 
+                // Tandai bitmap ini sebagai konten presentable (asli dari APK,
+                // bahkan bila masih hitam sebelum aplikasi menggambar kanvas).
+                *self
+                    .presentable_bitmap_id
+                    .lock()
+                    .expect("kunci bitmap presentable") = Some(bitmap_id);
+
                 let view_count = self
                     .view_hierarchy
                     .lock()

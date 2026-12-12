@@ -150,6 +150,10 @@ pub struct AndroidNativeMethods {
         std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u32, u64>>>,
     /// ID bitmap terakhir hasil render layout (untuk `graphics_bitmaps`).
     pub(crate) last_rendered_bitmap: std::sync::Arc<std::sync::Mutex<Option<u64>>>,
+    /// ID bitmap yang berisi konten asli dari aplikasi (Canvas.draw*, layout,
+    /// GLES, dll.) yang akan disajikan ke window host. Tidak ada placeholder
+    /// buatan — bila tidak ada konten yang digambar, window akan hitam.
+    pub(crate) presentable_bitmap_id: std::sync::Arc<std::sync::Mutex<Option<u64>>>,
     /// Jembatan EGL untuk rendering native (OpenGL ES / Vulkan) ke window
     /// host. Diimplementasikan di `host-linux` (melalui wgpu) dan
     /// `host-macos` (melalui Metal); `framework-api` hanya menyimpan referensi
@@ -220,6 +224,7 @@ impl Default for AndroidNativeMethods {
                 std::collections::HashMap::new(),
             )),
             last_rendered_bitmap: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            presentable_bitmap_id: std::sync::Arc::new(std::sync::Mutex::new(None)),
             egl_bridge: None,
             egl_surface_terakhir: std::sync::Arc::new(std::sync::Mutex::new(None)),
             egl_state: std::sync::Arc::new(std::sync::Mutex::new(egl::EglState::default())),
@@ -329,6 +334,14 @@ impl AndroidNativeMethods {
     /// Akses ke keadaan jendela offscreen untuk pelaporan setelah eksekusi.
     pub fn window_state(&self) -> WindowState {
         self.window.lock().expect("kunci jendela").clone()
+    }
+
+    /// ID bitmap yang berisi konten asli dari aplikasi untuk presentasi window.
+    pub fn presentable_bitmap_id(&self) -> Option<u64> {
+        *self
+            .presentable_bitmap_id
+            .lock()
+            .expect("kunci bitmap presentable")
     }
 
     /// Hierarki view aplikasi setelah eksekusi (untuk pelaporan `run`).
