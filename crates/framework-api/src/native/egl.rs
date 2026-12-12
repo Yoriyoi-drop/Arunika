@@ -63,6 +63,12 @@ pub trait EglBridge: Send + Sync {
 
     /// Hancurkan surface EGL.
     fn destroy_surface(&self, surface: u64) -> Result<(), String>;
+
+    /// Mengembalikan ID Bitmap GraphicsEngine yang terkait dengan surface EGL,
+    /// atau None bila surface tidak ditemukan. Digunakan oleh resolver untuk
+    /// menandai bitmap presentable (konten asli dari aplikasi native/GLES)
+    /// agar window menampilkan konten APK, bukan placeholder hitam.
+    fn surface_bitmap_id(&self, surface: u64) -> Option<u64>;
 }
 
 /// Keadaan jembatan EGL yang diamati oleh runtime.

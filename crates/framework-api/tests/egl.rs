@@ -78,6 +78,10 @@ impl EglBridge for MockEglBridge {
     fn destroy_surface(&self, _surface: u64) -> Result<(), String> {
         Ok(())
     }
+
+    fn surface_bitmap_id(&self, _surface: u64) -> Option<u64> {
+        None
+    }
 }
 
 #[test]

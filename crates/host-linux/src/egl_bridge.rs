@@ -318,6 +318,14 @@ impl EglBridge for LinuxGlesBridge {
             .ok_or_else(|| format!("surface EGL {surface} tidak ditemukan"))?;
         Ok(())
     }
+
+    fn surface_bitmap_id(&self, surface: u64) -> Option<u64> {
+        self.surfaces
+            .lock()
+            .expect("kunci surface EGL")
+            .get(&surface)
+            .map(|(_, _, bitmap_id)| *bitmap_id)
+    }
 }
 
 #[cfg(test)]
