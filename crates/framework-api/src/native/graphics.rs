@@ -61,6 +61,145 @@ impl super::AndroidNativeMethods {
         }
     }
 
+    /// Isi rectangle dengan sudut bulat pada bitmap heap dengan warna.
+    ///
+    /// Menggunakan algoritma sederhana: untuk setiap baris scanline, hitung
+    /// lebar lingkaran di setiap sudut dan isi piksel di antara batas
+    /// lingkaran tersebut.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fill_round_rect(
+        heap: &mut Heap,
+        bitmap: Option<u32>,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        rx: i32,
+        ry: i32,
+        color: i32,
+    ) {
+        if let Some(index) = bitmap
+            && let Some(Object::Bitmap {
+                width,
+                height,
+                pixels,
+            }) = heap.get_mut(index)
+        {
+            let (w, h) = (*width as i32, *height as i32);
+            let l = left.max(0).min(w);
+            let t = top.max(0).min(h);
+            let r = right.max(0).min(w);
+            let b = bottom.max(0).min(h);
+            if l >= r || t >= b {
+                return;
+            }
+            let rx = rx.clamp(0, (r - l) / 2);
+            let ry = ry.clamp(0, (b - t) / 2);
+            let rgba = [
+                ((color >> 16) & 0xFF) as u8,
+                ((color >> 8) & 0xFF) as u8,
+                (color & 0xFF) as u8,
+                0xFF,
+            ];
+            for y in t..b {
+                // Hitung lebar lingkaran di setiap sisi kiri dan kanan untuk
+                // baris y ini.
+                let left_cut = if y < t + ry {
+                    let dy = y - t - ry;
+                    let dx =
+                        ((rx as f32) * (1.0 - ((dy as f32) / (ry as f32)).powi(2).sqrt())) as i32;
+                    l + dx.max(0)
+                } else {
+                    l
+                };
+                let right_cut = if y > b - ry - 1 {
+                    let dy = y - (b - ry);
+                    let dx =
+                        ((rx as f32) * (1.0 - ((dy as f32) / (ry as f32)).powi(2).sqrt())) as i32;
+                    r - dx.max(0)
+                } else {
+                    r
+                };
+                let start = left_cut.max(l);
+                let end = right_cut.min(r);
+                if start >= end {
+                    continue;
+                }
+                for x in start..end {
+                    let i = ((y as usize) * (w as usize) + (x as usize)) * 4;
+                    if i + 3 < pixels.len() {
+                        pixels[i..i + 4].copy_from_slice(&rgba);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Isi oval (ellipse) pada bitmap heap dengan warna.
+    ///
+    /// Menggunakan algoritma scanline: untuk setiap baris y, hitung lebar
+    /// ellips pada baris tersebut berdasarkan persamaan ellips.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fill_oval(
+        heap: &mut Heap,
+        bitmap: Option<u32>,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        color: i32,
+    ) {
+        if let Some(index) = bitmap
+            && let Some(Object::Bitmap {
+                width,
+                height,
+                pixels,
+            }) = heap.get_mut(index)
+        {
+            let (w, h) = (*width as i32, *height as i32);
+            let l = left.max(0).min(w);
+            let t = top.max(0).min(h);
+            let r = right.max(0).min(w);
+            let b = bottom.max(0).min(h);
+            if l >= r || t >= b {
+                return;
+            }
+            let cx = (l + r) / 2;
+            let cy = (t + b) / 2;
+            let rx = ((r - l) / 2).max(1);
+            let ry = ((b - t) / 2).max(1);
+            let rgba = [
+                ((color >> 16) & 0xFF) as u8,
+                ((color >> 8) & 0xFF) as u8,
+                (color & 0xFF) as u8,
+                0xFF,
+            ];
+            for y in t..b {
+                let dy = y - cy;
+                if dy.abs() >= ry {
+                    continue;
+                }
+                // Persamaan ellips: (x-cx)^2/rx^2 + (y-cy)^2/ry^2 = 1
+                // x = cx ± rx * sqrt(1 - (y-cy)^2/ry^2)
+                let dx = ((rx as f32)
+                    * (1.0 - ((dy as f32) * (dy as f32)) / ((ry as f32) * (ry as f32)))
+                        .max(0.0)
+                        .sqrt()) as i32;
+                let start = (cx - dx).max(l);
+                let end = (cx + dx + 1).min(r);
+                if start >= end {
+                    continue;
+                }
+                for x in start..end {
+                    let i = ((y as usize) * (w as usize) + (x as usize)) * 4;
+                    if i + 3 < pixels.len() {
+                        pixels[i..i + 4].copy_from_slice(&rgba);
+                    }
+                }
+            }
+        }
+    }
+
     /// Isi segitiga pada bitmap heap dengan warna.
     ///
     /// Menggunakan algoritma scanline: urutkan titik kunci menurut Y,
@@ -365,11 +504,11 @@ impl super::AndroidNativeMethods {
                         }
                         _ => None,
                     });
-                if let Some(src_idx) = src_index
-                    && let Some(dst_idx) = dst_index
-                {
-                    Self::draw_bitmap_to_heap(heap, src_idx, dst_idx, x, y);
-                }
+                    if let Some(src_idx) = src_index
+                        && let Some(dst_idx) = dst_index
+                    {
+                        Self::draw_bitmap_to_heap(heap, src_idx, dst_idx, x, y);
+                    }
                     self.bump_draw(heap, canvas_ref);
                     Ok(Value::Int(0))
                 })())
@@ -389,27 +528,27 @@ impl super::AndroidNativeMethods {
                 Ok(Value::Int(0))
             })()),
             ("drawRoundRect", "(FFFFFI)V") => Some((|| {
-                let _ = (
-                    Self::int_arg(args, 1)?,
-                    Self::int_arg(args, 2)?,
-                    Self::int_arg(args, 3)?,
-                    Self::int_arg(args, 4)?,
-                    Self::int_arg(args, 5)?,
-                    Self::int_arg(args, 6)?,
-                );
-                self.bump_draw(heap, canvas_ref);
+                let left = Self::int_arg(args, 1)?;
+                let top = Self::int_arg(args, 2)?;
+                let right = Self::int_arg(args, 3)?;
+                let bottom = Self::int_arg(args, 4)?;
+                let rx = Self::int_arg(args, 5)?;
+                let ry = Self::int_arg(args, 6)?;
+                let color = Self::int_arg(args, 7)?;
+                self.record_draw(heap, canvas_ref, |heap, bitmap| {
+                    Self::fill_round_rect(heap, bitmap, left, top, right, bottom, rx, ry, color);
+                });
                 Ok(Value::Int(0))
             })()),
             ("drawOval", "(FFFFI)V") => Some((|| {
-                let _ = (
-                    Self::int_arg(args, 1)?,
-                    Self::int_arg(args, 2)?,
-                    Self::int_arg(args, 3)?,
-                    Self::int_arg(args, 4)?,
-                    Self::int_arg(args, 5)?,
-                    Self::int_arg(args, 6)?,
-                );
-                self.bump_draw(heap, canvas_ref);
+                let left = Self::int_arg(args, 1)?;
+                let top = Self::int_arg(args, 2)?;
+                let right = Self::int_arg(args, 3)?;
+                let bottom = Self::int_arg(args, 4)?;
+                let color = Self::int_arg(args, 5)?;
+                self.record_draw(heap, canvas_ref, |heap, bitmap| {
+                    Self::fill_oval(heap, bitmap, left, top, right, bottom, color);
+                });
                 Ok(Value::Int(0))
             })()),
             ("drawPath", "(Landroid/graphics/Path;Landroid/graphics/Paint;)V") => {
