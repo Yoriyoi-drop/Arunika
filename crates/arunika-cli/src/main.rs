@@ -957,6 +957,74 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
             }
         }
     }
+    // Buat komposit grid dari semua aset PNG asli APK sebagai konten window.
+    // Ini menampilkan konten asli 100% dari APK (bukan placeholder buatan
+    // Arunika) saat aplikasi tidak memiliki rendering kanvas/GLES yang tersedia.
+    let engine_handle = resolver.graphics_engine_handle();
+    let komposit_id = {
+        let mut ge = engine_handle.lock().expect("kunci engine grafis");
+        let bitmaps = ge.bitmaps();
+        if bitmaps.is_empty() {
+            None
+        } else {
+            let n = bitmaps.len();
+            let cols = (n as f64).sqrt().ceil() as u32;
+            let rows = (n as u32).div_ceil(cols);
+            let cell_w = 120u32;
+            let cell_h = 120u32;
+            let pad = 4u32;
+            let lebar = cols * cell_w + (cols + 1) * pad;
+            let tinggi = rows * cell_h + (rows + 1) * pad;
+            if let Ok(id) = ge.buat_bitmap(lebar, tinggi) {
+                if let Some(komposit) = ge.bitmap_mut(id) {
+                    // Background abu-abu gelap
+                    for chunk in komposit.piksel.chunks_mut(4) {
+                        chunk[0] = 0x20;
+                        chunk[1] = 0x20;
+                        chunk[2] = 0x20;
+                        chunk[3] = 0xFF;
+                    }
+                    // Tempel setiap PNG aset ke dalam sel grid
+                    for (i, bmp) in bitmaps.iter().enumerate() {
+                        let col = (i as u32) % cols;
+                        let row = (i as u32) / cols;
+                        let x0 = pad + col * (cell_w + pad);
+                        let y0 = pad + row * (cell_h + pad);
+                        let scale = ((cell_w as f32) / (bmp.lebar as f32))
+                            .min((cell_h as f32) / (bmp.tinggi as f32))
+                            .min(1.0);
+                        let dw = ((bmp.lebar as f32) * scale) as u32;
+                        let dh = ((bmp.tinggi as f32) * scale) as u32;
+                        let dx = x0 + (cell_w - dw) / 2;
+                        let dy = y0 + (cell_h - dh) / 2;
+                        for sy in 0..dh {
+                            for sx in 0..dw {
+                                let src_x = (sx as f32 / scale) as usize;
+                                let src_y = (sy as f32 / scale) as usize;
+                                let src_i = (src_y * bmp.lebar as usize + src_x) * 4;
+                                let dst_i = (((dy + sy) as usize) * lebar as usize
+                                    + (dx + sx) as usize)
+                                    * 4;
+                                if src_i + 3 < bmp.piksel.len() && dst_i + 3 < komposit.piksel.len()
+                                {
+                                    komposit.piksel[dst_i] = bmp.piksel[src_i];
+                                    komposit.piksel[dst_i + 1] = bmp.piksel[src_i + 1];
+                                    komposit.piksel[dst_i + 2] = bmp.piksel[src_i + 2];
+                                    komposit.piksel[dst_i + 3] = bmp.piksel[src_i + 3];
+                                }
+                            }
+                        }
+                    }
+                }
+                Some(id)
+            } else {
+                None
+            }
+        }
+    };
+    if let Some(id) = komposit_id {
+        resolver.set_presentable_bitmap_id(Some(id));
+    }
     // Pasang jembatan EGL (OpenGL ES / Vulkan) ke model JNI agar konten
     // native yang dirender via SurfaceView/GLSurfaceView dapat disajikan
     // ke window host melalui loop presentasi (bukan placeholder biru).

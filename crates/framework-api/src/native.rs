@@ -344,6 +344,16 @@ impl AndroidNativeMethods {
             .expect("kunci bitmap presentable")
     }
 
+    /// Tetapkan bitmap yang akan disajikan ke window host sebagai konten asli
+    /// dari aplikasi. Digunakan oleh CLI untuk menandai bitmap komposit aset
+    /// PNG APK sebagai presentable setelah semua aset dimuat.
+    pub fn set_presentable_bitmap_id(&self, id: Option<u64>) {
+        *self
+            .presentable_bitmap_id
+            .lock()
+            .expect("kunci bitmap presentable") = id;
+    }
+
     /// Hierarki view aplikasi setelah eksekusi (untuk pelaporan `run`).
     pub fn view_hierarchy(&self) -> ViewHierarchy {
         self.view_hierarchy
