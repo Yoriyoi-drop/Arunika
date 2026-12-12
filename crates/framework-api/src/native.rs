@@ -509,6 +509,11 @@ impl AndroidNativeMethods {
     /// Digunakan oleh aplikasi native (mis. Unity melalui GLSurfaceView) saat
     /// memanggil `eglSwapBuffers`. Jika bridge belum dipasang, mengembalikan
     /// error agar pemanggil tahu bahwa rendering native belum tersedia.
+    ///
+    /// `presentable_bitmap_id` hanya diperbarui bila surface bitmap EGL
+    /// mengandung piksel non-hitam (konten GLES asli). Jika surface hitam
+    /// (karena kode native ARM belum dieksekusi), `presentable_bitmap_id`
+    /// tidak diubah sehingga komposit grid aset PNG APK tetap ditampilkan.
     pub fn egl_swap_buffers(&self, surface: u64) -> Result<(), String> {
         let bridge = self
             .egl_bridge
@@ -518,18 +523,25 @@ impl AndroidNativeMethods {
             .lock()
             .expect("kunci jembatan EGL")
             .swap_buffers(surface)?;
-        // Perbarui presentable_bitmap_id ke bitmap surface EGL yang baru saja
-        // di-swap, sehingga window menampilkan konten native asli dari APK
-        // (mis. game Unity via GLES), bukan placeholder hitam.
+        // Perbarui presentable_bitmap_id hanya bila surface bitmap EGL
+        // mengandung konten GLES asli (piksel non-hitam).
         if let Some(bitmap_id) = bridge
             .lock()
             .expect("kunci jembatan EGL")
             .surface_bitmap_id(surface)
+            && let Ok(g) = self.graphics_engine_handle().lock()
+            && let Some(bmp) = g.bitmap(bitmap_id)
         {
-            *self
-                .presentable_bitmap_id
-                .lock()
-                .expect("kunci bitmap presentable") = Some(bitmap_id);
+            let non_black = bmp
+                .piksel
+                .chunks(4)
+                .any(|c| c[0] != 0 || c[1] != 0 || c[2] != 0);
+            if non_black {
+                *self
+                    .presentable_bitmap_id
+                    .lock()
+                    .expect("kunci bitmap presentable") = Some(bitmap_id);
+            }
         }
         // Perbarui keadaan EGL yang diamati runtime setelah swap berhasil.
         let mut state = self.egl_state.lock().expect("kunci state EGL");
@@ -553,18 +565,28 @@ impl AndroidNativeMethods {
             .egl_surface_terakhir
             .lock()
             .expect("kunci surface EGL terakhir") = Some(id);
-        // Tandai bitmap surface EGL sebagai konten presentable (asli dari APK
-        // via GLES/native rendering) agar window menampilkan konten aplikasi,
-        // bukan placeholder hitam dari setContentView.
+        // Tandai bitmap surface EGL sebagai konten presentable hanya bila
+        // surface bitmap mengandung piksel non-hitam (konten GLES asli).
+        // Jika surface hitam (kode native ARM belum dieksekusi),
+        // presentable_bitmap_id tidak diubah sehingga komposit grid aset PNG
+        // APK tetap ditampilkan sebagai konten asli window.
         if let Some(bitmap_id) = bridge
             .lock()
             .expect("kunci jembatan EGL")
             .surface_bitmap_id(id)
+            && let Ok(g) = self.graphics_engine_handle().lock()
+            && let Some(bmp) = g.bitmap(bitmap_id)
         {
-            *self
-                .presentable_bitmap_id
-                .lock()
-                .expect("kunci bitmap presentable") = Some(bitmap_id);
+            let non_black = bmp
+                .piksel
+                .chunks(4)
+                .any(|c| c[0] != 0 || c[1] != 0 || c[2] != 0);
+            if non_black {
+                *self
+                    .presentable_bitmap_id
+                    .lock()
+                    .expect("kunci bitmap presentable") = Some(bitmap_id);
+            }
         }
         Ok(id)
     }
