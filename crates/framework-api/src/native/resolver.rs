@@ -117,6 +117,7 @@ impl super::AndroidNativeMethods {
             "Landroid/view/Window;" => self.window_method(heap, method_name, signature, args),
             "Landroid/graphics/Canvas;" => self.canvas_method(heap, method_name, signature, args),
             "Landroid/graphics/Bitmap;" => self.bitmap_method(heap, method_name, signature, args),
+            "Landroid/graphics/Path;" => self.path_method(heap, method_name, signature, args),
             "Landroid/app/Dialog;" => Self::dialog_method(heap, method_name, signature, args),
             "Landroid/content/ComponentName;" => {
                 Self::component_name_method(heap, method_name, signature, args)

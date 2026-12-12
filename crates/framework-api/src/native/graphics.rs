@@ -2,7 +2,7 @@ use arunika_dex_engine::{Heap, Object, Value};
 #[allow(unused_imports)]
 use arunika_view_engine::{LayoutParams, View, ViewBounds, ViewHierarchy, ViewKind};
 
-#[allow(dead_code)]
+#[allow(dead_code, clippy::unnecessary_wraps)]
 impl super::AndroidNativeMethods {
     pub(crate) fn fill_bitmap(heap: &mut Heap, bitmap: Option<u32>, color: i32) {
         if let Some(index) = bitmap
@@ -291,6 +291,185 @@ impl super::AndroidNativeMethods {
         }
     }
 
+    /// Metode kelas android.graphics.Path: simpan titik-titik jalur
+    /// dalam fields agar drawPath dapat merender garis antar titik.
+    pub(crate) fn path_method(
+        &self,
+        heap: &mut Heap,
+        method: &str,
+        signature: &str,
+        args: &[Value],
+    ) -> Option<Result<Value, String>> {
+        match (method, signature) {
+            ("<init>", "()V") => Some((|| {
+                let reference = args
+                    .first()
+                    .and_then(|v| v.as_ref())
+                    .ok_or_else(|| "referensi tidak tersedia".to_string())?;
+                let obj = heap
+                    .get_mut(reference)
+                    .ok_or_else(|| "objek tidak ditemukan di heap".to_string())?;
+                if let Object::Instance { fields, .. } = obj {
+                    fields.insert(0, Value::Int(0));
+                }
+                Ok(Value::Int(0))
+            })()),
+            ("moveTo", "(FF)V") => Some((|| {
+                let reference = args
+                    .first()
+                    .and_then(|v| v.as_ref())
+                    .ok_or_else(|| "referensi tidak tersedia".to_string())?;
+                let x = Self::float_arg(args, 1)?;
+                let y = Self::float_arg(args, 2)?;
+                let obj = heap
+                    .get_mut(reference)
+                    .ok_or_else(|| "objek tidak ditemukan di heap".to_string())?;
+                if let Object::Instance { fields, .. } = obj {
+                    // moveTo memulai subpath baru: hapus titik lama, simpan titik baru
+                    fields.insert(0, Value::Int(1));
+                    fields.insert(1, Value::from_float(x));
+                    fields.insert(2, Value::from_float(y));
+                }
+                Ok(Value::Int(0))
+            })()),
+            ("lineTo", "(FF)V") => Some((|| {
+                let reference = args
+                    .first()
+                    .and_then(|v| v.as_ref())
+                    .ok_or_else(|| "referensi tidak tersedia".to_string())?;
+                let x = Self::float_arg(args, 1)?;
+                let y = Self::float_arg(args, 2)?;
+                let obj = heap
+                    .get_mut(reference)
+                    .ok_or_else(|| "objek tidak ditemukan di heap".to_string())?;
+                if let Object::Instance { fields, .. } = obj {
+                    let count = fields.get(&0).and_then(|v| v.as_int()).unwrap_or(0);
+                    fields.insert((1 + count * 2) as u32, Value::from_float(x));
+                    fields.insert((2 + count * 2) as u32, Value::from_float(y));
+                }
+                Ok(Value::Int(0))
+            })()),
+            ("close", "()V") => Some((|| {
+                let reference = args
+                    .first()
+                    .and_then(|v| v.as_ref())
+                    .ok_or_else(|| "referensi tidak tersedia".to_string())?;
+                let obj = heap
+                    .get_mut(reference)
+                    .ok_or_else(|| "objek tidak ditemukan di heap".to_string())?;
+                if let Object::Instance { fields, .. } = obj {
+                    let count = fields.get(&0).and_then(|v| v.as_int()).unwrap_or(0);
+                    fields.insert((1 + count * 2) as u32, Value::from_float(f32::NAN));
+                    fields.insert((2 + count * 2) as u32, Value::from_float(f32::NAN));
+                }
+                Ok(Value::Int(0))
+            })()),
+            _ => None,
+        }
+    }
+
+    /// Render path ke heap bitmap: gambar garis lurus antara titik-titik
+    /// yang tersimpan di fields Path.
+    pub(crate) fn draw_path_to_heap(heap: &mut Heap, path_index: u32, dst_index: u32, color: i32) {
+        let Some(obj) = heap.get(path_index) else {
+            return;
+        };
+        let Object::Instance { fields, .. } = obj else {
+            return;
+        };
+        let count = fields.get(&0).and_then(|v| v.as_int()).unwrap_or(0);
+        if count < 2 {
+            return;
+        }
+        let rgba = [
+            ((color >> 16) & 0xFF) as u8,
+            ((color >> 8) & 0xFF) as u8,
+            (color & 0xFF) as u8,
+            0xFF,
+        ];
+        let mut points: Vec<(i32, i32)> = Vec::new();
+        for i in 0..count {
+            let xi = (1 + i * 2) as u32;
+            let yi = (2 + i * 2) as u32;
+            let x_val = fields.get(&xi).and_then(|v| v.as_float());
+            let y_val = fields.get(&yi).and_then(|v| v.as_float());
+            match (x_val, y_val) {
+                (Some(x), Some(y)) if x.is_nan() || y.is_nan() => {
+                    // close command: skip
+                    continue;
+                }
+                (Some(x), Some(y)) => {
+                    points.push((x as i32, y as i32));
+                }
+                _ => continue,
+            }
+        }
+        if points.len() < 2 {
+            return;
+        }
+        let Some(dst) = heap.get_mut(dst_index) else {
+            return;
+        };
+        let Object::Bitmap {
+            width,
+            height,
+            pixels,
+        } = dst
+        else {
+            return;
+        };
+        let (w, h) = (*width as i32, *height as i32);
+        for i in 0..(points.len() - 1) {
+            let (x0, y0) = points[i];
+            let (x1, y1) = points[i + 1];
+            Self::draw_line_in_heap(pixels, w, h, x0, y0, x1, y1, &rgba);
+        }
+    }
+
+    /// Gambar garis lurus antara dua titik pada piksel heap (algoritma DDA).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_line_in_heap(
+        pixels: &mut [u8],
+        w: i32,
+        h: i32,
+        x0: i32,
+        y0: i32,
+        x1: i32,
+        y1: i32,
+        rgba: &[u8; 4],
+    ) {
+        let dx = (x1 - x0).abs();
+        let dy = (y1 - y0).abs();
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut err = if dx > dy { dx } else { -dy } / 2;
+        let mut x = x0;
+        let mut y = y0;
+        loop {
+            if x >= 0 && x < w && y >= 0 && y < h {
+                let i = ((y as usize) * (w as usize) + (x as usize)) * 4;
+                if i + 3 < pixels.len() {
+                    pixels[i] = rgba[0];
+                    pixels[i + 1] = rgba[1];
+                    pixels[i + 2] = rgba[2];
+                    pixels[i + 3] = rgba[3];
+                }
+            }
+            if x == x1 && y == y1 {
+                break;
+            }
+            let e2 = err;
+            if e2 > -dx {
+                err -= dy;
+                x += sx;
+            }
+            if e2 < dy {
+                err += dx;
+                y += sy;
+            }
+        }
+    }
+
     pub(crate) fn record_draw<F: FnOnce(&mut Heap, Option<u32>)>(
         &self,
         heap: &mut Heap,
@@ -552,6 +731,20 @@ impl super::AndroidNativeMethods {
                 Ok(Value::Int(0))
             })()),
             ("drawPath", "(Landroid/graphics/Path;Landroid/graphics/Paint;)V") => {
+                let path_ref = args.get(1).and_then(|v| v.as_ref());
+                let path_index = path_ref.and_then(|r| heap.get(r).map(|_| r));
+                let canvas_ref = args.first().and_then(|value| value.as_ref());
+                let color: i32 = 0xFF000000u32 as i32;
+                if let Some(path_idx) = path_index
+                    && let Some(canvas_idx) = canvas_ref.and_then(|canvas| match heap.get(canvas) {
+                        Some(Object::Instance { fields, .. }) => {
+                            fields.get(&0).and_then(|v| v.as_ref())
+                        }
+                        _ => None,
+                    })
+                {
+                    Self::draw_path_to_heap(heap, path_idx, canvas_idx, color);
+                }
                 self.bump_draw(heap, canvas_ref);
                 Some(Ok(Value::Int(0)))
             }
