@@ -228,6 +228,39 @@ impl super::AndroidNativeMethods {
             }
             _ => None,
         });
+        // Sinkronkan piksel heap bitmap ke GraphicsEngine agar konten
+        // kanvas asli (drawText, drawBitmap, dst.) yang telah dimodifikasi
+        // di heap muncul di window host, bukan hanya placeholder.
+        if let Some(index) = bitmap {
+            let (pixels, graphics_id) = {
+                let pixels = heap.get(index).and_then(|o| match o {
+                    Object::Bitmap { pixels, .. } => Some(pixels.clone()),
+                    _ => None,
+                });
+                let graphics_id = self
+                    .bitmap_graphics_ids
+                    .lock()
+                    .expect("kunci pemetaan bitmap")
+                    .get(&index)
+                    .copied();
+                (pixels, graphics_id)
+            }; // kunci bitmap_graphics_ids dilepaskan di sini
+            if let (Some(pixels), Some(graphics_id)) = (pixels, graphics_id) {
+                let mut g = self.graphics_engine.lock().expect("kunci engine grafis");
+                if let Some(gfx) = g.bitmap_mut(graphics_id)
+                    && gfx.piksel.len() == pixels.len()
+                {
+                    gfx.piksel.copy_from_slice(&pixels);
+                }
+            }
+            // Tandai bitmap heap sebagai konten presentable (asli dari APK).
+            if let Some(graphics_id) = graphics_id {
+                *self
+                    .presentable_bitmap_id
+                    .lock()
+                    .expect("kunci bitmap presentable") = Some(graphics_id);
+            }
+        }
         let bitmap_size = bitmap.and_then(|bitmap_id| {
             self.graphics_engine
                 .lock()
@@ -246,24 +279,6 @@ impl super::AndroidNativeMethods {
         }
         state.draw_calls += 1;
         state.present = true;
-
-        // Tandai bitmap heap sebagai konten presentable (asli dari APK) agar
-        // window menampilkan konten aplikasi yang digambar via drawText,
-        // drawBitmap, dan sejenisnya, bukan placeholder.
-        if let Some(index) = bitmap {
-            let graphics_id = self
-                .bitmap_graphics_ids
-                .lock()
-                .expect("kunci pemetaan bitmap")
-                .get(&index)
-                .copied();
-            if let Some(graphics_id) = graphics_id {
-                *self
-                    .presentable_bitmap_id
-                    .lock()
-                    .expect("kunci bitmap presentable") = Some(graphics_id);
-            }
-        }
     }
 
     pub(crate) fn canvas_method(
