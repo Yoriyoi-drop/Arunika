@@ -350,8 +350,29 @@ impl super::AndroidNativeMethods {
                 })())
             }
             ("drawBitmap", "(Landroid/graphics/Bitmap;FFLandroid/graphics/Paint;)V") => {
-                self.bump_draw(heap, canvas_ref);
-                Some(Ok(Value::Int(0)))
+                Some((|| {
+                    let src_ref = args.get(1).and_then(|v| v.as_ref());
+                    let src_index = src_ref.and_then(|r| heap.get(r)).and_then(|o| match o {
+                        Object::Instance { fields, .. } => fields.get(&0).and_then(|v| v.as_ref()),
+                        _ => None,
+                    });
+                    let x = Self::int_arg(args, 2)?;
+                    let y = Self::int_arg(args, 3)?;
+                    let canvas_ref = args.first().and_then(|value| value.as_ref());
+                    let dst_index = canvas_ref.and_then(|canvas| match heap.get(canvas) {
+                        Some(Object::Instance { fields, .. }) => {
+                            fields.get(&0).and_then(|v| v.as_ref())
+                        }
+                        _ => None,
+                    });
+                if let Some(src_idx) = src_index
+                    && let Some(dst_idx) = dst_index
+                {
+                    Self::draw_bitmap_to_heap(heap, src_idx, dst_idx, x, y);
+                }
+                    self.bump_draw(heap, canvas_ref);
+                    Ok(Value::Int(0))
+                })())
             }
             ("drawTriangle", "(FFFFFFI)V") => Some((|| {
                 let canvas_ref = args.first().and_then(|value| value.as_ref());
@@ -1199,6 +1220,46 @@ impl super::AndroidNativeMethods {
                 [1, 1, 1, 1, 0],
             ],
             _ => [[0, 0, 0, 0, 0]; 7],
+        }
+    }
+
+    /// Salin piksel bitmap sumber ke bitmap target di heap.
+    /// Digunakan oleh `android.graphics.Canvas.drawBitmap` untuk menyalin
+    /// konten gambar asli dari APK ke target kanvas, lalu disinkronkan ke
+    /// graphics engine via `bump_draw`.
+    fn draw_bitmap_to_heap(heap: &mut Heap, src_index: u32, dst_index: u32, dx: i32, dy: i32) {
+        let (src_pixels, src_w, src_h) = match heap.get(src_index) {
+            Some(Object::Bitmap {
+                width,
+                height,
+                pixels,
+            }) => (pixels.clone(), *width as i32, *height as i32),
+            _ => return,
+        };
+        let Some(Object::Bitmap {
+            width,
+            height,
+            pixels,
+        }) = heap.get_mut(dst_index)
+        else {
+            return;
+        };
+        let (dw, dh) = (*width as i32, *height as i32);
+        for sy in 0..src_h {
+            for sx in 0..src_w {
+                let px = dx + sx;
+                let py = dy + sy;
+                if px >= 0 && py >= 0 && px < dw && py < dh {
+                    let src_i = ((sy as usize) * (src_w as usize) + (sx as usize)) * 4;
+                    let dst_i = ((py as usize) * (dw as usize) + (px as usize)) * 4;
+                    if src_i + 3 < src_pixels.len() && dst_i + 3 < pixels.len() {
+                        pixels[dst_i] = src_pixels[src_i];
+                        pixels[dst_i + 1] = src_pixels[src_i + 1];
+                        pixels[dst_i + 2] = src_pixels[src_i + 2];
+                        pixels[dst_i + 3] = src_pixels[src_i + 3];
+                    }
+                }
+            }
         }
     }
 }
