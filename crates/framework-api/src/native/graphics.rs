@@ -328,16 +328,27 @@ impl super::AndroidNativeMethods {
                 Ok(Value::Int(0))
             })()),
             ("drawText", "(Ljava/lang/String;FF)V")
-            | ("drawText", "(Ljava/lang/String;FFLandroid/graphics/Paint;)V") => Some((|| {
-                let _ = (
-                    Self::string_arg(heap, args, 1),
-                    Self::int_arg(args, 2)?,
-                    Self::int_arg(args, 3)?,
-                );
-                self.bump_draw(heap, canvas_ref);
-                Ok(Value::Int(0))
-            })(
-            )),
+            | ("drawText", "(Ljava/lang/String;FFLandroid/graphics/Paint;)V") => {
+                Some((|| {
+                    let text = Self::string_arg(heap, args, 1)?;
+                    let x = Self::int_arg(args, 2)?;
+                    let y = Self::int_arg(args, 3)?;
+                    // Render teks ke heap bitmap menggunakan font 5x7, lalu
+                    // sinkronkan ke graphics engine lewat bump_draw.
+                    let canvas_ref = args.first().and_then(|value| value.as_ref());
+                    let bitmap_index = canvas_ref.and_then(|canvas| match heap.get(canvas) {
+                        Some(Object::Instance { fields, .. }) => {
+                            fields.get(&0).and_then(|value| value.as_ref())
+                        }
+                        _ => None,
+                    });
+                    if let Some(bi) = bitmap_index {
+                        Self::draw_text_to_heap(heap, bi, &text, x, y, 0xFF000000u32 as i32);
+                    }
+                    self.bump_draw(heap, canvas_ref);
+                    Ok(Value::Int(0))
+                })())
+            }
             ("drawBitmap", "(Landroid/graphics/Bitmap;FFLandroid/graphics/Paint;)V") => {
                 self.bump_draw(heap, canvas_ref);
                 Some(Ok(Value::Int(0)))
@@ -1004,5 +1015,190 @@ impl super::AndroidNativeMethods {
             .expect("kunci bitmap presentable") = Some(bitmap_id);
         drop(last);
         bounds
+    }
+
+    /// Render teks ke bitmap heap menggunakan font bitmap 5x7 sederhana.
+    /// Digunakan oleh `android.graphics.Canvas.drawText` agar konten teks
+    /// asli dari APK muncul di window host, bukan hanya placeholder.
+    fn draw_text_to_heap(
+        heap: &mut Heap,
+        bitmap_index: u32,
+        text: &str,
+        x: i32,
+        y: i32,
+        color: i32,
+    ) {
+        let rgba = [
+            ((color >> 16) & 0xFF) as u8,
+            ((color >> 8) & 0xFF) as u8,
+            (color & 0xFF) as u8,
+            0xFF,
+        ];
+        let Some(Object::Bitmap {
+            width,
+            height,
+            pixels,
+        }) = heap.get_mut(bitmap_index)
+        else {
+            return;
+        };
+        let (w, h) = (*width as i32, *height as i32);
+        let mut cx = x;
+        for ch in text.chars() {
+            let pattern = Self::font_pattern_5x7(ch);
+            for (dy, row) in pattern.iter().enumerate() {
+                for (dx, bit) in row.iter().enumerate() {
+                    if *bit != 0 {
+                        let px = cx + dx as i32;
+                        let py = y + dy as i32;
+                        if px >= 0 && py >= 0 && px < w && py < h {
+                            let i = ((py as usize) * (w as usize) + (px as usize)) * 4;
+                            if i + 3 < pixels.len() {
+                                pixels[i] = rgba[0];
+                                pixels[i + 1] = rgba[1];
+                                pixels[i + 2] = rgba[2];
+                                pixels[i + 3] = rgba[3];
+                            }
+                        }
+                    }
+                }
+            }
+            cx += 6;
+        }
+    }
+
+    /// Pola font bitmap 5x7 untuk karakter dasar.
+    /// Setiap baris adalah 5 bit (1 = piksel dihidupkan), dari atas ke bawah.
+    fn font_pattern_5x7(ch: char) -> [[u8; 5]; 7] {
+        match ch {
+            ' ' => [[0, 0, 0, 0, 0]; 7],
+            '0' => [
+                [0, 1, 1, 1, 0],
+                [1, 0, 0, 0, 1],
+                [1, 0, 0, 0, 1],
+                [1, 0, 0, 0, 1],
+                [1, 0, 0, 0, 1],
+                [1, 0, 0, 0, 1],
+                [0, 1, 1, 1, 0],
+            ],
+            '1' => [
+                [0, 0, 1, 0, 0],
+                [0, 1, 1, 0, 0],
+                [1, 0, 1, 0, 0],
+                [0, 0, 1, 0, 0],
+                [0, 0, 1, 0, 0],
+                [0, 0, 1, 0, 0],
+                [1, 1, 1, 1, 1],
+            ],
+            '2' => [
+                [0, 1, 1, 1, 0],
+                [1, 0, 0, 0, 1],
+                [0, 0, 0, 0, 1],
+                [0, 0, 0, 1, 0],
+                [0, 0, 1, 0, 0],
+                [0, 1, 0, 0, 0],
+                [1, 1, 1, 1, 1],
+            ],
+            '3' => [
+                [0, 1, 1, 1, 0],
+                [1, 0, 0, 0, 1],
+                [0, 0, 0, 0, 1],
+                [0, 0, 1, 1, 0],
+                [0, 0, 0, 0, 1],
+                [1, 0, 0, 0, 1],
+                [0, 1, 1, 1, 0],
+            ],
+            '4' => [
+                [0, 0, 0, 1, 0],
+                [0, 0, 1, 1, 0],
+                [0, 1, 0, 1, 0],
+                [1, 0, 0, 1, 0],
+                [1, 1, 1, 1, 1],
+                [0, 0, 0, 1, 0],
+                [0, 0, 0, 1, 0],
+            ],
+            '5' => [
+                [1, 1, 1, 1, 1],
+                [1, 0, 0, 0, 0],
+                [1, 1, 1, 1, 0],
+                [0, 0, 0, 0, 1],
+                [0, 0, 0, 0, 1],
+                [1, 0, 0, 0, 1],
+                [0, 1, 1, 1, 0],
+            ],
+            '6' => [
+                [0, 1, 1, 1, 0],
+                [1, 0, 0, 0, 0],
+                [1, 1, 1, 1, 0],
+                [1, 0, 0, 0, 1],
+                [1, 0, 0, 0, 1],
+                [1, 0, 0, 0, 1],
+                [0, 1, 1, 1, 0],
+            ],
+            '7' => [
+                [1, 1, 1, 1, 1],
+                [0, 0, 0, 0, 1],
+                [0, 0, 0, 1, 0],
+                [0, 0, 1, 0, 0],
+                [0, 1, 0, 0, 0],
+                [1, 0, 0, 0, 0],
+                [1, 0, 0, 0, 0],
+            ],
+            '8' => [
+                [0, 1, 1, 1, 0],
+                [1, 0, 0, 0, 1],
+                [0, 1, 1, 1, 0],
+                [1, 0, 0, 0, 1],
+                [0, 1, 1, 1, 0],
+                [1, 0, 0, 0, 1],
+                [0, 1, 1, 1, 0],
+            ],
+            '9' => [
+                [0, 1, 1, 1, 0],
+                [1, 0, 0, 0, 1],
+                [1, 0, 0, 0, 1],
+                [0, 1, 1, 1, 1],
+                [0, 0, 0, 0, 1],
+                [0, 0, 0, 1, 0],
+                [0, 1, 1, 0, 0],
+            ],
+            'A' => [
+                [0, 1, 1, 1, 0],
+                [1, 0, 0, 0, 1],
+                [1, 0, 0, 0, 1],
+                [1, 1, 1, 1, 1],
+                [1, 0, 0, 0, 1],
+                [1, 0, 0, 0, 1],
+                [1, 0, 0, 0, 1],
+            ],
+            'B' => [
+                [1, 1, 1, 1, 0],
+                [1, 0, 0, 0, 1],
+                [1, 1, 1, 1, 0],
+                [1, 0, 0, 0, 1],
+                [1, 0, 0, 0, 1],
+                [1, 0, 0, 0, 1],
+                [1, 1, 1, 1, 0],
+            ],
+            'C' => [
+                [0, 1, 1, 1, 0],
+                [1, 0, 0, 0, 0],
+                [1, 0, 0, 0, 0],
+                [1, 0, 0, 0, 0],
+                [1, 0, 0, 0, 0],
+                [1, 0, 0, 0, 1],
+                [0, 1, 1, 1, 0],
+            ],
+            'D' => [
+                [1, 1, 1, 1, 0],
+                [1, 0, 0, 0, 1],
+                [1, 0, 0, 0, 1],
+                [1, 0, 0, 0, 1],
+                [1, 0, 0, 0, 1],
+                [1, 0, 0, 0, 1],
+                [1, 1, 1, 1, 0],
+            ],
+            _ => [[0, 0, 0, 0, 0]; 7],
+        }
     }
 }
