@@ -244,12 +244,23 @@ impl super::AndroidNativeMethods {
                     }
                 }
 
-                // Tandai bitmap ini sebagai konten presentable (asli dari APK,
-                // bahkan bila masih hitam sebelum aplikasi menggambar kanvas).
-                *self
+                // Tandai bitmap ini sebagai konten presentable (asli dari APK),
+                // tetapi hanya jika belum ada surface EGL/GLES yang menetapkannya.
+                // Jangan timpa bitmap presentable yang sudah ditetapkan oleh
+                // eglCreateWindowSurface/eglSwapBuffers — itu akan menggantikan
+                // konten asli dari aplikasi native (mis. Unity via GLES) dengan
+                // bitmap hitam dari setContentView.
+                if self
                     .presentable_bitmap_id
                     .lock()
-                    .expect("kunci bitmap presentable") = Some(bitmap_id);
+                    .expect("kunci bitmap presentable")
+                    .is_none()
+                {
+                    *self
+                        .presentable_bitmap_id
+                        .lock()
+                        .expect("kunci bitmap presentable") = Some(bitmap_id);
+                }
 
                 let view_count = self
                     .view_hierarchy

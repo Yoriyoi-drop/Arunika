@@ -1538,16 +1538,56 @@ fn run_cooperative(
 /// `presentable_bitmap_id`), bukan bitmap terakhir dalam HashMap (urutan
 /// HashMap tidak deterministik). Jika tidak ada konten yang digambar aplikasi,
 /// mengembalikan None — window akan hitam, tidak ada placeholder buatan.
+/// Pilih bitmap yang akan disajikan ke window host.
+///
+/// Mengembalikan bitmap yang berisi konten asli dari aplikasi, bukan bitmap
+/// terakhir dalam HashMap (urutan HashMap non-deterministik). Prioritas:
+/// 1. Bitmap yang ditandai via `presentable_bitmap_id` (Canvas.draw*,
+///    setContentView, atau surface EGL/GLES), bila non-hitam.
+/// 2. Bitmap pertama dengan piksel non-hitam (aset PNG asli dari APK yang
+///    dimuat ke GraphicsEngine), sebagai fallback.
+/// 3. Bitmap `presentable_bitmap_id` apa adanya (termasuk hitam), bila
+///    tidak ada opsi non-hitam.
+/// 4. None jika tidak ada bitmap sama sekali — window akan hitam, tidak ada
+///    placeholder buatan.
 fn pick_presentable_bitmap(
     resolver: &arunika_framework_api::AndroidNativeMethods,
 ) -> Option<arunika_graphics_engine::Bitmap> {
     let presentable_id = resolver.presentable_bitmap_id();
     let engine = resolver.graphics_engine_handle();
     let g = engine.lock().expect("kunci engine grafis");
-    match presentable_id {
-        Some(id) => g.bitmap(id).cloned(),
-        None => g.bitmaps().last().cloned(),
+
+    // 1. Coba presentable_bitmap_id bila non-hitam (konten aplikasi asli
+    //    dari Canvas.draw* atau surface EGL/GLES).
+    if let Some(bmp) = presentable_id.and_then(|id| g.bitmap(id)) {
+        let non_black = bmp
+            .piksel
+            .chunks(4)
+            .any(|c| c[0] != 0 || c[1] != 0 || c[2] != 0);
+        if non_black {
+            return Some(bmp.clone());
+        }
     }
+
+    // 2. Fallback ke aset PNG asli dari APK dengan piksel non-hitam.
+    for bmp in &g.bitmaps() {
+        let non_black = bmp
+            .piksel
+            .chunks(4)
+            .any(|c| c[0] != 0 || c[1] != 0 || c[2] != 0);
+        if non_black {
+            return Some(bmp.clone());
+        }
+    }
+
+    // 3. Kembalikan presentable_bitmap_id apa adanya (termasuk hitam) bila
+    //    sudah diatur, agar snapshot dan presentasi tetap berfungsi.
+    if let Some(id) = presentable_id {
+        return g.bitmap(id).cloned();
+    }
+
+    // 4. Semua bitmap hitam atau tidak ada bitmap — window akan hitam.
+    None
 }
 
 /// Loop presentasi jendela host seperti aplikasi desktop biasa.
