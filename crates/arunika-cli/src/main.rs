@@ -5,6 +5,7 @@ use arunika_compat_db::CompatibilityReport;
 use arunika_crash_reporter::CrashType;
 use arunika_dex_engine::{DexEngine, DexError, DexFile, DexInspection, Value};
 use arunika_host_linux::{InputDispatcher, LinuxGlesBridge, SeccompMode, SeccompSandbox};
+use arunika_resource_manager::parse_arsc;
 use arunika_sandbox_manager::{SandboxAudit, SandboxPolicy};
 use std::ffi::OsString;
 use std::path::Path;
@@ -943,12 +944,27 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
     // Muat aset gambar PNG asli dari APK res/ sebagai bitmap GraphicsEngine.
     // Ini menampilkan konten asli dari APK (bukan placeholder hitam/gradient
     // buatan) saat window di-presentasikan.
+    let mut arsc_table: Option<arunika_resource_manager::ResourceTable> = None;
+    let mut png_entries: Vec<(String, Vec<u8>)> = Vec::new();
     if let Ok(zip) = ZipEntry::open(path) {
+        // Muat tabel resources.arsc untuk Nama resource yang akan dijadikan
+        // label pada komposit grid.
+        if let Ok((data, _)) = zip.read("resources.arsc")
+            && let Ok(rt) = parse_arsc(&data)
+        {
+            arsc_table = Some(rt);
+        }
         for entry_name in zip.namelist() {
             if entry_name.starts_with("res/") && entry_name.ends_with(".png") {
                 match zip.read(entry_name) {
                     Ok((data, _)) => {
                         let _ = resolver.muat_gambar_dari_data(entry_name, &data);
+                        let basename = std::path::Path::new(&entry_name)
+                            .file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_string();
+                        png_entries.push((basename, data));
                     }
                     Err(e) => {
                         eprintln!("Peringatan: tidak dapat membaca PNG '{entry_name}': {e}");
@@ -958,45 +974,51 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
         }
     }
     // Buat komposit grid dari semua aset PNG asli APK sebagai konten window.
-    // Ini menampilkan konten asli 100% dari APK (bukan placeholder buatan
-    // Arunika) saat aplikasi tidak memiliki rendering kanvas/GLES yang tersedia.
+    // Setiap sel menampilkan PNG aset dengan nama resource-nya sebagai label,
+    // sehingga window menampilkan konten asli 100% dari APK (bukan placeholder
+    // buatan Arunika) saat aplikasi tidak memiliki rendering kanvas/GLES yang
+    // tersedia.
     let engine_handle = resolver.graphics_engine_handle();
     let komposit_id = {
         let mut ge = engine_handle.lock().expect("kunci engine grafis");
-        let bitmaps = ge.bitmaps();
-        if bitmaps.is_empty() {
+        if png_entries.is_empty() {
             None
         } else {
-            let n = bitmaps.len();
+            let n = png_entries.len() as u32;
             let cols = (n as f64).sqrt().ceil() as u32;
-            let rows = (n as u32).div_ceil(cols);
+            let rows = n.div_ceil(cols);
             let cell_w = 120u32;
-            let cell_h = 120u32;
+            let cell_h = 136u32; // 120 untuk PNG + 16 untuk label teks
             let pad = 4u32;
             let lebar = cols * cell_w + (cols + 1) * pad;
             let tinggi = rows * cell_h + (rows + 1) * pad;
             if let Ok(id) = ge.buat_bitmap(lebar, tinggi) {
-                if let Some(komposit) = ge.bitmap_mut(id) {
-                    // Background abu-abu gelap
+                // Fase 1: isi background dan salin piksel setiap PNG ke grid.
+                {
+                    let komposit = ge.bitmap_mut(id).expect("bitmap komposit");
                     for chunk in komposit.piksel.chunks_mut(4) {
                         chunk[0] = 0x20;
                         chunk[1] = 0x20;
                         chunk[2] = 0x20;
                         chunk[3] = 0xFF;
                     }
-                    // Tempel setiap PNG aset ke dalam sel grid
-                    for (i, bmp) in bitmaps.iter().enumerate() {
-                        let col = (i as u32) % cols;
-                        let row = (i as u32) / cols;
+                    for (i, (_basename, data)) in png_entries.iter().enumerate() {
+                        let col = i as u32 % cols;
+                        let row = i as u32 / cols;
                         let x0 = pad + col * (cell_w + pad);
                         let y0 = pad + row * (cell_h + pad);
+                        let Some(bmp) = arunika_graphics_engine::Bitmap::from_png_bytes(data)
+                        else {
+                            continue;
+                        };
+                        let avail_h = cell_h - 16;
                         let scale = ((cell_w as f32) / (bmp.lebar as f32))
-                            .min((cell_h as f32) / (bmp.tinggi as f32))
+                            .min((avail_h as f32) / (bmp.tinggi as f32))
                             .min(1.0);
                         let dw = ((bmp.lebar as f32) * scale) as u32;
                         let dh = ((bmp.tinggi as f32) * scale) as u32;
                         let dx = x0 + (cell_w - dw) / 2;
-                        let dy = y0 + (cell_h - dh) / 2;
+                        let dy = y0 + ((avail_h as i32 - dh as i32) / 2).max(0) as u32;
                         for sy in 0..dh {
                             for sx in 0..dw {
                                 let src_x = (sx as f32 / scale) as usize;
@@ -1015,6 +1037,46 @@ fn run_auto(request: &RunRequest) -> CliResult<()> {
                             }
                         }
                     }
+                } // komposit borrow selesai di sini
+                // Fase 2: gambar label nama resource di bawah setiap PNG.
+                let mut nama_dari_file: std::collections::HashMap<String, String> =
+                    std::collections::HashMap::new();
+                if let Some(ref rt) = arsc_table {
+                    for entry in rt.entries() {
+                        let nama = &entry.name;
+                        let candidates: Vec<String> = vec![
+                            nama.clone(),
+                            nama.trim_start_matches("drawable/").to_string(),
+                            nama.trim_start_matches("drawable-mdpi/").to_string(),
+                            nama.trim_start_matches("drawable-hdpi/").to_string(),
+                            nama.trim_start_matches("drawable-xhdpi/").to_string(),
+                            nama.trim_start_matches("drawable-xxhdpi/").to_string(),
+                            nama.trim_start_matches("drawable-xxxhdpi/").to_string(),
+                        ];
+                        for c in &candidates {
+                            nama_dari_file.insert(c.clone(), nama.clone());
+                        }
+                    }
+                }
+                for (i, (basename, _data)) in png_entries.iter().enumerate() {
+                    let col = i as u32 % cols;
+                    let row = i as u32 / cols;
+                    let x0 = pad + col * (cell_w + pad);
+                    let y0 = pad + row * (cell_h + pad);
+                    let label = nama_dari_file
+                        .get(basename)
+                        .cloned()
+                        .unwrap_or_else(|| basename.clone());
+                    let label_w = label.len() as i32 * 6;
+                    let lx = (x0 as i32) + ((cell_w as i32) - label_w) / 2;
+                    let ly = (y0 as i32) + (cell_h as i32) - 10;
+                    let _ = ge.draw_text(
+                        id,
+                        lx.max(0),
+                        ly.max(0),
+                        &label,
+                        arunika_graphics_engine::Color::from_rgba(0, 255, 255, 255),
+                    );
                 }
                 Some(id)
             } else {

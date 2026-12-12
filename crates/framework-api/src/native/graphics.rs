@@ -246,6 +246,24 @@ impl super::AndroidNativeMethods {
         }
         state.draw_calls += 1;
         state.present = true;
+
+        // Tandai bitmap heap sebagai konten presentable (asli dari APK) agar
+        // window menampilkan konten aplikasi yang digambar via drawText,
+        // drawBitmap, dan sejenisnya, bukan placeholder.
+        if let Some(index) = bitmap {
+            let graphics_id = self
+                .bitmap_graphics_ids
+                .lock()
+                .expect("kunci pemetaan bitmap")
+                .get(&index)
+                .copied();
+            if let Some(graphics_id) = graphics_id {
+                *self
+                    .presentable_bitmap_id
+                    .lock()
+                    .expect("kunci bitmap presentable") = Some(graphics_id);
+            }
+        }
     }
 
     pub(crate) fn canvas_method(
